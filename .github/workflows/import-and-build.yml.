@@ -1,1 +1,81 @@
 
+name: Import GestureForge source and build installer
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  import-and-build:
+    runs-on: windows-2022
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Extract source archive
+        shell: pwsh
+        run: |
+          $archive = Join-Path $env:GITHUB_WORKSPACE "GestureForge-Windows10-v0.3.0-Source.zip"
+          if (-not (Test-Path $archive)) {
+            throw "GestureForge source ZIP not found."
+          }
+
+          $temp = Join-Path $env:RUNNER_TEMP "gestureforge-source"
+          Expand-Archive -LiteralPath $archive -DestinationPath $temp -Force
+
+          $project = Join-Path $temp "gestureforge-win10"
+          if (-not (Test-Path (Join-Path $project "package.json"))) {
+            throw "Project files were not found inside the ZIP."
+          }
+
+          Get-ChildItem -LiteralPath $project -Force | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination $env:GITHUB_WORKSPACE -Recurse -Force
+          }
+
+          Remove-Item -LiteralPath $archive -Force
+
+      - name: Commit extracted project
+        shell: pwsh
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+
+          if (-not (git diff --cached --quiet)) {
+            git commit -m "Import GestureForge Windows source v0.3.0"
+            git push
+          }
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Test gesture engine
+        run: npm run test:engine
+
+      - name: Build Windows installer
+        run: npm run tauri build
+
+      - name: Upload installer
+        uses: actions/upload-artifact@v4
+        with:
+          name: GestureForge-Windows-Installer
+          path: src-tauri/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 14
