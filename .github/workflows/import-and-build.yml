@@ -23,19 +23,15 @@ jobs:
           if (-not (Test-Path $archive)) {
             throw "Could not find $archive in the repository root."
           }
-
           $temporary = Join-Path $env:RUNNER_TEMP "gestureforge-import"
           Expand-Archive -Path $archive -DestinationPath $temporary -Force
-
           $project = Join-Path $temporary "gestureforge-win10"
           if (-not (Test-Path (Join-Path $project "package.json"))) {
             throw "The ZIP did not contain gestureforge-win10/package.json."
           }
-
-          Get-ChildItem -LiteralPath $project -Force |
-            Copy-Item -Destination $PWD -Recurse -Force
-
+          Get-ChildItem -LiteralPath $project -Force | Copy-Item -Destination $PWD -Recurse -Force
           Remove-Item -LiteralPath $archive -Force
+          Remove-Item -LiteralPath ".github/workflows/windows-installer.yml" -Force -ErrorAction SilentlyContinue
 
       - name: Commit imported project source
         shell: pwsh
@@ -43,7 +39,6 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
-
           if (-not (git diff --cached --quiet)) {
             git commit -m "Import GestureForge v0.3.0 Windows source"
             git push
@@ -77,3 +72,10 @@ jobs:
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 30
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v0.3.0
+          name: GestureForge v0.3.0 for Windows 10
+          files: src-tauri/target/release/bundle/nsis/*.exe
