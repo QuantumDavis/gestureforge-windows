@@ -1,0 +1,564 @@
+import { useEffect, useRef, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { Camera, CameraOff, Hand, ShieldCheck, Activity, Settings, CircleStop, MousePointer2, Mouse, Keyboard, Volume2, Power, ShieldAlert } from 'lucide-react';
+import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
+import { averageDescriptors, describeAction, describeHand, isGestureDefinition, scoreTemplate, type GestureAction, type GestureDefinition, type HandLandmark } from './gestureEngine';
+
+type AppInfo = { name: string; version: string; platform_target: string; desktop_control_available: boolean; status: string };
+type MouseOverrideStatus = { enabled: boolean; active: boolean; supported: boolean };
+
+const MODEL_URL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+const WASM_URL = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.22/wasm';
+
+export default function App() {
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const landmarkerRef = useRef<HandLandmarker | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const rafRef = useRef<number>(0);
+  const lastVideoTime = useRef(-1);
+  const lastMetricsUpdate = useRef(0);
+  const lastPointerUpdate = useRef(0);
+  const pointerBusy = useRef(false);
+  const pinchStartedAt = useRef<number | null>(null);
+  const pinchFired = useRef(false);
+  const lastPinchClick = useRef(0);
+  const gestureDefinitionsRef = useRef<GestureDefinition[]>([]);
+  const gestureActionsRef = useRef<GestureAction[]>([{ type: 'click', button: 'left' }]);
+  const calibrationSamplesRef = useRef<number[][]>([]);
+  const calibrationLastCapture = useRef(0);
+  const calibrationActiveRef = useRef(false);
+  const calibrationNameRef = useRef('My gesture');
+  const calibrationActionsRef = useRef<GestureAction[]>([{ type: 'click', button: 'left' }]);
+  const activeGestureRef = useRef<{ id: string; startedAt: number } | null>(null);
+  const firedGestureRef = useRef<string | null>(null);
+  const lastGestureExecution = useRef<Record<string, number>>({});
+  const gestureExecutionBusyRef = useRef(false);
+  const executingGestureIdRef = useRef<string | null>(null);
+  const mouseOverrideActiveRef = useRef(false);
+  const trackingLostRef = useRef(true);
+  const [cameraOn, setCameraOn] = useState(false);
+  const [cameraError, setCameraError] = useState('');
+  const [tracking, setTracking] = useState(false);
+  const [confidence, setConfidence] = useState(0);
+  const [landmarkCount, setLandmarkCount] = useState(0);
+  const [modelReady, setModelReady] = useState(false);
+  const [modelLoading, setModelLoading] = useState(false);
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [desktopArmed, setDesktopArmed] = useState(false);
+  const [pointerFollow, setPointerFollow] = useState(false);
+  const [pinchClickEnabled, setPinchClickEnabled] = useState(false);
+  const [desktopMessage, setDesktopMessage] = useState('Desktop control is disarmed.');
+  const [textToType, setTextToType] = useState('GestureForge test');
+  const [physicalMouseBreakEnabled, setPhysicalMouseBreakEnabled] = useState(true);
+  const [physicalMouseBreakActive, setPhysicalMouseBreakActive] = useState(false);
+  const [gestureDefinitions, setGestureDefinitions] = useState<GestureDefinition[]>(() => {
+    try {
+      const stored = JSON.parse(localStorage.getItem('gestureforge.gestures.v1') ?? '[]') as unknown[];
+      return stored.filter(isGestureDefinition);
+    } catch { return []; }
+  });
+  const [gestureName, setGestureName] = useState('My gesture');
+  const [gestureActions, setGestureActions] = useState<GestureAction[]>([{ type: 'click', button: 'left' }]);
+  const [actionPreset, setActionPreset] = useState('left_click');
+  const [calibrationActive, setCalibrationActive] = useState(false);
+  const [calibrationCount, setCalibrationCount] = useState(0);
+  const [gestureMatchName, setGestureMatchName] = useState('No calibrated gesture matched');
+  const [gestureMatchScore, setGestureMatchScore] = useState(0);
+  const desktopArmedRef = useRef(false);
+  const pointerFollowRef = useRef(false);
+  const pinchClickEnabledRef = useRef(false);
+  desktopArmedRef.current = desktopArmed;
+  pointerFollowRef.current = pointerFollow;
+  pinchClickEnabledRef.current = pinchClickEnabled;
+  gestureDefinitionsRef.current = gestureDefinitions;
+  gestureActionsRef.current = gestureActions;
+  mouseOverrideActiveRef.current = physicalMouseBreakActive;
+
+  useEffect(() => {
+    invoke<AppInfo>('app_info').then(setAppInfo).catch(() => undefined);
+    let alive = true;
+    invoke<MouseOverrideStatus>('set_physical_mouse_override', { enabled: true })
+      .then(status => { if (alive) applyMouseOverrideStatus(status); })
+      .catch(error => { if (alive) setDesktopMessage(`Physical mouse override unavailable: ${String(error)}`); });
+    const poll = window.setInterval(() => {
+      invoke<MouseOverrideStatus>('physical_mouse_override_status')
+        .then(status => { if (alive) applyMouseOverrideStatus(status); })
+        .catch(() => undefined);
+    }, 180);
+    return () => { alive = false; window.clearInterval(poll); };
+  }, []);
+
+  function applyMouseOverrideStatus(status: MouseOverrideStatus) {
+    setPhysicalMouseBreakEnabled(status.enabled);
+    setPhysicalMouseBreakActive(status.active);
+    if (status.active) {
+      setPointerFollow(false);
+      setPinchClickEnabled(false);
+      pinchStartedAt.current = null;
+      pinchFired.current = false;
+    }
+  }
+
+  async function togglePhysicalMouseBreak(enabled: boolean) {
+    try {
+      const status = await invoke<MouseOverrideStatus>('set_physical_mouse_override', { enabled });
+      applyMouseOverrideStatus(status);
+      setDesktopMessage(enabled
+        ? 'Physical mouse override enabled. Moving or clicking the real mouse pauses gesture-generated actions.'
+        : 'Physical mouse override disabled. Gesture control will not pause automatically for physical mouse activity.');
+    } catch (error) {
+      setDesktopMessage(`Could not change physical mouse override: ${String(error)}`);
+    }
+  }
+
+  async function resumeGestureControl() {
+    try {
+      const status = await invoke<MouseOverrideStatus>('resume_gesture_control');
+      applyMouseOverrideStatus(status);
+      setDesktopMessage('Physical mouse override cleared. Hand-driven control can resume.');
+    } catch (error) { setDesktopMessage(String(error)); }
+  }
+
+  async function runDesktopAction(command: string, args?: Record<string, unknown>) {
+    try {
+      const message = await invoke<string>(command, args);
+      if (message) setDesktopMessage(message);
+      return true;
+    } catch (error) {
+      setDesktopMessage(error instanceof Error ? error.message : String(error));
+      return false;
+    }
+  }
+
+  async function toggleDesktopArm() {
+    if (desktopArmedRef.current) {
+      const ok = await runDesktopAction('disarm_desktop_control');
+      if (ok) {
+        setDesktopArmed(false); setPointerFollow(false); setPinchClickEnabled(false);
+      }
+      return;
+    }
+    const ok = await runDesktopAction('arm_desktop_control');
+    if (ok) setDesktopArmed(true);
+  }
+
+  async function stopDesktopControl() {
+    await runDesktopAction('emergency_stop');
+    setDesktopArmed(false); setPointerFollow(false); setPinchClickEnabled(false);
+    pinchStartedAt.current = null; pinchFired.current = false;
+  }
+
+  function persistGestureDefinitions(next: GestureDefinition[]) {
+    gestureDefinitionsRef.current = next;
+    setGestureDefinitions(next);
+    try { localStorage.setItem('gestureforge.gestures.v1', JSON.stringify(next)); }
+    catch (error) { setDesktopMessage(`Could not save the local gesture library: ${String(error)}`); }
+  }
+
+  function addGestureAction() {
+    if (gestureActions.length >= 5) { setDesktopMessage('A gesture sequence can contain up to five actions.'); return; }
+    const presets: Record<string, GestureAction> = {
+      left_click: { type: 'click', button: 'left' },
+      right_click: { type: 'click', button: 'right' },
+      double_click: { type: 'click', button: 'left', double: true },
+      scroll_down: { type: 'scroll', steps: 2 },
+      scroll_up: { type: 'scroll', steps: -2 },
+      alt_tab: { type: 'shortcut', action: 'alt_tab' },
+      show_desktop: { type: 'shortcut', action: 'show_desktop' },
+      play_pause: { type: 'shortcut', action: 'play_pause' },
+      type_text: { type: 'type', text: textToType.slice(0, 280) },
+    };
+    const action = presets[actionPreset];
+    if (!action) return;
+    const next = [...gestureActions, action];
+    gestureActionsRef.current = next;
+    setGestureActions(next);
+  }
+
+  function removeGestureAction(index: number) {
+    const next = gestureActions.filter((_, i) => i !== index);
+    gestureActionsRef.current = next;
+    setGestureActions(next);
+  }
+
+  function beginCalibration() {
+    if (!cameraOn) { setDesktopMessage('Start the camera before calibrating a gesture.'); return; }
+    if (desktopArmedRef.current) { setDesktopMessage('Disarm desktop control before calibration so calibration poses cannot trigger actions.'); return; }
+    if (!gestureName.trim() || gestureActions.length === 0) { setDesktopMessage('Enter a gesture name and add at least one action.'); return; }
+    calibrationNameRef.current = gestureName.trim().slice(0, 40);
+    calibrationActionsRef.current = [...gestureActions];
+    calibrationSamplesRef.current = [];
+    calibrationLastCapture.current = 0;
+    calibrationActiveRef.current = true;
+    setCalibrationCount(0);
+    setCalibrationActive(true);
+    setDesktopMessage('Calibration started. Hold one comfortable hand pose steady in the camera for 15 samples.');
+  }
+
+  function cancelCalibration() {
+    calibrationActiveRef.current = false;
+    calibrationSamplesRef.current = [];
+    setCalibrationActive(false);
+    setCalibrationCount(0);
+    setDesktopMessage('Gesture calibration cancelled.');
+  }
+
+  async function executeGestureSequence(definition: GestureDefinition) {
+    if (gestureExecutionBusyRef.current || !desktopArmedRef.current || trackingLostRef.current || mouseOverrideActiveRef.current) return;
+    gestureExecutionBusyRef.current = true;
+    executingGestureIdRef.current = definition.id;
+    setDesktopMessage(`Gesture “${definition.name}” recognized. Running ${definition.actions.length} action(s).`);
+    try {
+      for (let index = 0; index < definition.actions.length; index += 1) {
+        if (!desktopArmedRef.current || trackingLostRef.current || mouseOverrideActiveRef.current) {
+          setDesktopMessage(`Gesture sequence “${definition.name}” interrupted by a safety break.`);
+          break;
+        }
+        const action = definition.actions[index];
+        let command = '';
+        let args: Record<string, unknown> = {};
+        if (action.type === 'click') { command = 'gesture_click'; args = { button: action.button, double: Boolean(action.double) }; }
+        else if (action.type === 'scroll') { command = 'gesture_scroll'; args = { steps: action.steps }; }
+        else if (action.type === 'shortcut') { command = 'gesture_shortcut'; args = { action: action.action }; }
+        else if (action.type === 'type') { command = 'gesture_type_text'; args = { text: action.text }; }
+        const ok = await runDesktopAction(command, args);
+        if (!ok) break;
+        if (index < definition.actions.length - 1) await new Promise(resolve => window.setTimeout(resolve, 130));
+      }
+    } finally {
+      gestureExecutionBusyRef.current = false;
+      executingGestureIdRef.current = null;
+    }
+  }
+
+  function toggleGestureEnabled(id: string, enabled: boolean) {
+    persistGestureDefinitions(gestureDefinitionsRef.current.map(item => item.id === id ? { ...item, enabled } : item));
+  }
+
+  function deleteGesture(id: string) {
+    persistGestureDefinitions(gestureDefinitionsRef.current.filter(item => item.id !== id));
+    if (activeGestureRef.current?.id === id) activeGestureRef.current = null;
+  }
+
+  async function loadModel() {
+    if (landmarkerRef.current) return;
+    setModelLoading(true);
+    try {
+      const vision = await FilesetResolver.forVisionTasks(WASM_URL);
+      landmarkerRef.current = await HandLandmarker.createFromOptions(vision, {
+        baseOptions: { modelAssetPath: MODEL_URL, delegate: 'CPU' },
+        runningMode: 'VIDEO', numHands: 1, minHandDetectionConfidence: 0.55,
+        minHandPresenceConfidence: 0.55, minTrackingConfidence: 0.55
+      });
+      setModelReady(true);
+    } finally { setModelLoading(false); }
+  }
+
+  function draw(results: ReturnType<HandLandmarker['detectForVideo']>) {
+    const canvas = canvasRef.current;
+    const video = videoRef.current;
+    if (!canvas || !video) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const nextWidth = video.videoWidth || 640;
+    const nextHeight = video.videoHeight || 480;
+    if (canvas.width !== nextWidth) canvas.width = nextWidth;
+    if (canvas.height !== nextHeight) canvas.height = nextHeight;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const hand = results.landmarks?.[0];
+    const now = performance.now();
+    if (!hand) {
+      trackingLostRef.current = true;
+      activeGestureRef.current = null; firedGestureRef.current = null;
+      setGestureMatchName(calibrationActiveRef.current ? 'Waiting for a hand to calibrate' : 'No hand detected');
+      setGestureMatchScore(0);
+      pinchStartedAt.current = null; pinchFired.current = false;
+      if (now - lastMetricsUpdate.current >= 150) {
+        lastMetricsUpdate.current = now;
+        setTracking(false); setConfidence(0); setLandmarkCount(0);
+      }
+      return;
+    }
+    const handScore = results.handedness?.[0]?.[0]?.score ?? 0;
+    const descriptor = describeHand(hand as HandLandmark[]);
+
+    // Collect calibration samples independently of the execution arm state.
+    if (calibrationActiveRef.current && descriptor && handScore >= 0.78 && now - calibrationLastCapture.current >= 45) {
+      calibrationLastCapture.current = now;
+      calibrationSamplesRef.current.push(descriptor);
+      const count = calibrationSamplesRef.current.length;
+      setCalibrationCount(count);
+      if (count >= 15) {
+        const template = averageDescriptors(calibrationSamplesRef.current);
+        calibrationActiveRef.current = false;
+        setCalibrationActive(false);
+        if (template) {
+          const created: GestureDefinition = {
+            id: `gesture-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: calibrationNameRef.current, template,
+            actions: [...calibrationActionsRef.current], holdMs: 850, cooldownMs: 1400,
+            enabled: true, createdAt: Date.now(),
+          };
+          persistGestureDefinitions([...gestureDefinitionsRef.current, created]);
+          setDesktopMessage(`Calibrated “${created.name}” from 15 hand samples. It is saved locally and ready to test.`);
+        } else { setDesktopMessage('Calibration failed: the hand shape was not stable enough. Try again.'); }
+        calibrationSamplesRef.current = [];
+      }
+    }
+
+    // A weak detector score is an immediate safety break. Pose mismatch below also
+    // interrupts a running action sequence, even if a hand is still in the frame.
+    trackingLostRef.current = handScore < 0.78 || !descriptor;
+
+    // Match calibrated static hand poses. Actions fire once per hold and only while armed.
+    let bestGesture: GestureDefinition | null = null;
+    let bestScore = 0;
+    if (descriptor && handScore >= 0.78 && !calibrationActiveRef.current) {
+      for (const definition of gestureDefinitionsRef.current) {
+        if (!definition.enabled) continue;
+        const score = scoreTemplate(definition.template, descriptor);
+        if (score > bestScore) { bestScore = score; bestGesture = definition; }
+      }
+    }
+    if (bestGesture && bestScore >= 0.82) {
+      if (gestureExecutionBusyRef.current && executingGestureIdRef.current !== bestGesture.id) { trackingLostRef.current = true; }
+      else if (handScore >= 0.78 && descriptor) { trackingLostRef.current = false; }
+      setGestureMatchName(bestGesture.name);
+      setGestureMatchScore(Math.round(bestScore * 100));
+      if (activeGestureRef.current?.id !== bestGesture.id) {
+        activeGestureRef.current = { id: bestGesture.id, startedAt: now };
+        firedGestureRef.current = null;
+      }
+      const heldFor = now - (activeGestureRef.current?.startedAt ?? now);
+      const lastExecutionAt = lastGestureExecution.current[bestGesture.id] ?? Number.NEGATIVE_INFINITY;
+      if (desktopArmedRef.current && !mouseOverrideActiveRef.current && heldFor >= bestGesture.holdMs
+          && firedGestureRef.current !== bestGesture.id && now - lastExecutionAt >= bestGesture.cooldownMs) {
+        firedGestureRef.current = bestGesture.id;
+        lastGestureExecution.current[bestGesture.id] = now;
+        void executeGestureSequence(bestGesture);
+      }
+    } else {
+      if (gestureExecutionBusyRef.current) trackingLostRef.current = true;
+      setGestureMatchName('No calibrated gesture matched');
+      setGestureMatchScore(Math.round(bestScore * 100));
+      activeGestureRef.current = null;
+      firedGestureRef.current = null;
+    }
+
+    if (desktopArmedRef.current && !mouseOverrideActiveRef.current && handScore >= 0.78) {
+      if (pointerFollowRef.current && !mouseOverrideActiveRef.current && now - lastPointerUpdate.current >= 45 && !pointerBusy.current) {
+        // The preview is mirrored, so invert X to match the user's visible hand movement.
+        const palm = hand[9];
+        const x = Math.max(0, Math.min(1, (1 - palm.x - 0.12) / 0.76));
+        const y = Math.max(0, Math.min(1, (palm.y - 0.12) / 0.76));
+        lastPointerUpdate.current = now;
+        pointerBusy.current = true;
+        invoke('gesture_move_pointer', { x, y }).catch(error => setDesktopMessage(String(error))).finally(() => { pointerBusy.current = false; });
+      }
+      if (pinchClickEnabledRef.current && !mouseOverrideActiveRef.current) {
+        const pinchDistance = Math.hypot(hand[4].x - hand[8].x, hand[4].y - hand[8].y);
+        if (pinchDistance < 0.045) {
+          if (pinchStartedAt.current === null) pinchStartedAt.current = now;
+          if (!pinchFired.current && now - pinchStartedAt.current >= 550 && now - lastPinchClick.current >= 850) {
+            pinchFired.current = true;
+            lastPinchClick.current = now;
+            invoke('gesture_click', { button: 'left', double: false }).catch(error => setDesktopMessage(String(error)));
+            setDesktopMessage('Pinch hold registered: left click.');
+          }
+        } else {
+          pinchStartedAt.current = null;
+          pinchFired.current = false;
+        }
+      }
+    } else {
+      pinchStartedAt.current = null; pinchFired.current = false;
+    }
+    if (now - lastMetricsUpdate.current >= 150) {
+      lastMetricsUpdate.current = now;
+      setTracking(true); setLandmarkCount(hand.length);
+      setConfidence(Math.round(handScore * 100));
+    }
+    const links = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+    ctx.lineWidth = 3; ctx.strokeStyle = '#4bd6b0';
+    for (const [a,b] of links) {
+      ctx.beginPath(); ctx.moveTo(hand[a].x * canvas.width, hand[a].y * canvas.height);
+      ctx.lineTo(hand[b].x * canvas.width, hand[b].y * canvas.height); ctx.stroke();
+    }
+    ctx.fillStyle = '#ffffff';
+    for (const p of hand) { ctx.beginPath(); ctx.arc(p.x * canvas.width, p.y * canvas.height, 4, 0, Math.PI * 2); ctx.fill(); }
+  }
+
+  function loop() {
+    const video = videoRef.current;
+    const model = landmarkerRef.current;
+    if (!video || !model) return;
+    if (video.currentTime !== lastVideoTime.current && video.readyState >= 2) {
+      lastVideoTime.current = video.currentTime;
+      draw(model.detectForVideo(video, performance.now()));
+    }
+    rafRef.current = requestAnimationFrame(loop);
+  }
+
+  async function startCamera() {
+    setCameraError('');
+    try {
+      await loadModel();
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+      streamRef.current = stream;
+      const video = videoRef.current!;
+      video.srcObject = stream;
+      await video.play();
+      setCameraOn(true);
+      rafRef.current = requestAnimationFrame(loop);
+    } catch (error) {
+      setCameraError(error instanceof Error ? error.message : 'Unable to start camera or hand tracking.');
+      stopCamera();
+    }
+  }
+
+  function stopCamera() {
+    calibrationActiveRef.current = false;
+    setCalibrationActive(false);
+    if (desktopArmedRef.current) { void stopDesktopControl(); }
+    cancelAnimationFrame(rafRef.current);
+    streamRef.current?.getTracks().forEach(track => track.stop());
+    streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
+    const ctx = canvasRef.current?.getContext('2d');
+    if (ctx && canvasRef.current) ctx.clearRect(0, 0, canvasRef.current.width, canvasRef.current.height);
+    setCameraOn(false); setTracking(false); setConfidence(0); setLandmarkCount(0);
+  }
+
+  useEffect(() => () => {
+    cancelAnimationFrame(rafRef.current);
+    streamRef.current?.getTracks().forEach(track => track.stop());
+    landmarkerRef.current?.close();
+    void invoke('emergency_stop').catch(() => undefined);
+  }, []);
+
+  return <div className="app-shell">
+    <aside className="sidebar">
+      <div className="brand"><div className="brand-mark"><Hand size={23}/></div><div><b>GestureForge</b><small>HANDS-FREE CONTROL</small></div></div>
+      <div className="nav-label">WORKSPACE</div>
+      <div className="nav-item active"><Activity size={17}/> Gesture Studio</div>
+      <div className="nav-item disabled"><Hand size={17}/> Gesture Library <span>SOON</span></div>
+      <div className="nav-item disabled"><Settings size={17}/> Preferences <span>SOON</span></div>
+      <div className="sidebar-bottom"><ShieldCheck size={16}/><span>Local-first processing</span></div>
+    </aside>
+    <main className="main-content">
+      <header className="topbar"><div><span className="eyebrow">WORKSPACE / CAMERA</span><h1>Gesture Studio</h1></div><div className="build-pill">DESKTOP CONTROLS PREVIEW <i/></div></header>
+      <section className="intro"><div><h2>Your hands are the controller.</h2><p>Track a hand, map its position to the Windows pointer, and trigger controlled desktop actions after explicit activation.</p></div></section>
+      <section className="workspace-grid">
+        <div className="panel camera-panel">
+          <div className="panel-head"><div><span className="panel-kicker">LIVE INPUT</span><h3>Camera preview</h3></div><div className={`status ${cameraOn ? 'on' : ''}`}><i/>{cameraOn ? 'CAMERA ON' : 'CAMERA OFF'}</div></div>
+          <div className="preview-wrap">
+            <video ref={videoRef} className="camera-video" muted playsInline />
+            <canvas ref={canvasRef} className="landmark-canvas" />
+            {!cameraOn && <div className="preview-empty"><div className="camera-icon"><CameraOff size={27}/></div><b>Camera is paused</b><span>Start the camera to begin local hand tracking.</span></div>}
+            {cameraOn && <div className="tracking-tag"><i/>{tracking ? 'HAND DETECTED' : 'SEARCHING FOR HAND'}</div>}
+          </div>
+          <div className="camera-actions"><button className="primary-button" onClick={cameraOn ? stopCamera : startCamera} disabled={modelLoading}>{cameraOn ? <><CameraOff size={16}/> Stop camera</> : <><Camera size={16}/> {modelLoading ? 'Loading tracker…' : 'Start camera'}</>}</button><button className="stop-button" onClick={stopCamera}><CircleStop size={16}/> Privacy pause</button></div>
+          {cameraError && <p className="error-message">{cameraError}</p>}
+          {!modelReady && <p className="fine-print">First launch downloads the hand-tracking model and runtime. Camera video is processed in this app and is not uploaded or recorded.</p>}
+        </div>
+        <div className="right-column">
+          <div className="panel metrics-panel"><div className="panel-head"><div><span className="panel-kicker">TRACKING STATUS</span><h3>Live diagnostics</h3></div></div><div className="metric-row"><div><span>Hand detected</span><b>{tracking ? 'Yes' : 'No'}</b></div><div><span>Landmarks</span><b>{landmarkCount} <small>/ 21</small></b></div></div><div className="confidence"><div><span>Handedness confidence</span><b>{confidence}%</b></div><div className="meter"><i style={{width: `${confidence}%`}}/></div></div><div className="model-status"><span className={`dot ${modelReady ? 'good' : ''}`}/>{modelReady ? 'Hand tracking model ready' : modelLoading ? 'Loading model…' : 'Model not loaded'}</div></div>
+          <div className="panel safety-panel"><div className="safety-icon"><ShieldCheck size={19}/></div><div><h3>Execution safeguard</h3><p>Desktop actions are unavailable until you explicitly arm them. Recognition and execution are separate. Emergency Stop disarms all GestureForge actions.</p><span className="safe-label">DEFAULT STATE: DISARMED</span></div></div>
+          <div className="panel next-panel"><span className="panel-kicker">SUPPORTED IN THIS BUILD</span><h3>Windows input bridge</h3><p>Pointer positioning, left/right/middle click, bounded scrolling, approved keyboard shortcuts, text entry, window switching, and media keys.</p><div className="progress-line"><i style={{width:'55%'}}/></div><small>UI Automation and drag-and-drop remain future work.</small></div>
+        </div>
+      </section>
+      <section className="panel gesture-builder-panel">
+        <div className="panel-head"><div><span className="panel-kicker">CALIBRATE · MAP · EXECUTE</span><h3>Gesture definitions and action sequences</h3></div><div className="status"><i/>{gestureDefinitions.length} SAVED</div></div>
+        <p className="control-intro">Create a named hand pose, collect 15 calibration samples, and attach up to five actions. When desktop control is armed, holding a recognized pose above the match threshold for 850 ms runs its sequence automatically.</p>
+        <div className="gesture-builder-grid">
+          <div className="control-card">
+            <div className="control-card-title"><Hand size={17}/><b>1 · Define the pose</b></div>
+            <input className="type-test" aria-label="Gesture name" maxLength={40} value={gestureName} onChange={event => setGestureName(event.target.value)} placeholder="Name this gesture" />
+            <div className="action-sequence">
+              <b>Action sequence ({gestureActions.length}/5)</b>
+              {gestureActions.length === 0 && <span className="mini-status">Add at least one action.</span>}
+              {gestureActions.map((action, index) => <div className="sequence-item" key={`${index}-${action.type}`}><span>{index + 1}. {describeAction(action)}</span><button className="remove-action" onClick={() => removeGestureAction(index)} aria-label={`Remove action ${index + 1}`}>×</button></div>)}
+            </div>
+            <div className="action-adder"><select className="type-test" value={actionPreset} onChange={event => setActionPreset(event.target.value)} aria-label="Action to add">
+              <option value="left_click">Left click</option><option value="right_click">Right click</option><option value="double_click">Double click</option><option value="scroll_down">Scroll down</option><option value="scroll_up">Scroll up</option><option value="alt_tab">Alt + Tab</option><option value="show_desktop">Show desktop</option><option value="play_pause">Play / Pause</option><option value="type_text">Type the text above</option>
+            </select><button className="secondary-button" disabled={gestureActions.length >= 5} onClick={addGestureAction}>Add action</button></div>
+            <button className="primary-button" disabled={!cameraOn || desktopArmed || calibrationActive || gestureActions.length === 0 || !gestureName.trim()} onClick={beginCalibration}>{calibrationActive ? `Calibrating ${calibrationCount}/15…` : 'Start 15-sample calibration'}</button>
+            {calibrationActive && <button className="stop-button" onClick={cancelCalibration}>Cancel calibration</button>}
+            <div className="mini-status">{calibrationActive ? `Captured ${calibrationCount} of 15 samples. Hold the same pose steady.` : 'Calibration is observational; it cannot execute actions.'}</div>
+          </div>
+          <div className="control-card">
+            <div className="control-card-title"><Activity size={17}/><b>2 · Recognition status</b></div>
+            <p>Matching uses the calibrated 21-point hand structure. The match threshold is 82%; the hand detector must also report at least 78% confidence.</p>
+            <div className="recognition-readout"><b>{gestureMatchName}</b><span>{gestureMatchScore}% match</span></div>
+            <div className="meter"><i style={{ width: `${gestureMatchScore}%` }}/></div>
+            <div className="mini-status">Automatic execution: {desktopArmed ? 'armed for recognized gestures' : 'disarmed — recognition only'}</div>
+            <div className="mini-status">Tracking-loss break: active. Losing the hand or confidence cancels a pending sequence.</div>
+            <div className="gesture-library-list">
+              {gestureDefinitions.length === 0 && <span className="empty-library">No calibrated gestures saved yet.</span>}
+              {gestureDefinitions.map(definition => <div className="saved-gesture" key={definition.id}><label><input type="checkbox" checked={definition.enabled} onChange={event => toggleGestureEnabled(definition.id, event.target.checked)} /><span><b>{definition.name}</b><small>{definition.actions.map(describeAction).join(' → ')}</small></span></label><button className="remove-action" onClick={() => deleteGesture(definition.id)} aria-label={`Delete ${definition.name}`}>×</button></div>)}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section className="panel desktop-panel">
+        <div className="panel-head"><div><span className="panel-kicker">NATIVE WINDOWS ACCESSIBILITY</span><h3>Desktop control</h3></div><div className={`status ${desktopArmed ? 'on' : ''}`}><i/>{desktopArmed ? 'ARMED' : 'DISARMED'}</div></div>
+        <p className="control-intro">Arm only when you are ready for GestureForge to affect other Windows applications. Start with manual tests; enable hand-driven pointer and pinch-click separately.</p>
+        <div className="control-toolbar">
+          <button className={desktopArmed ? 'stop-button' : 'primary-button'} onClick={toggleDesktopArm} disabled={appInfo !== null && !appInfo.desktop_control_available}><Power size={15}/>{desktopArmed ? 'Disarm desktop control' : 'Arm desktop control'}</button>
+          <button className="emergency-button" onClick={stopDesktopControl}><ShieldAlert size={15}/> Emergency Stop</button>
+          <span className={`armed-indicator ${desktopArmed ? 'active' : ''}`}>{desktopArmed ? 'Native input enabled' : 'No desktop input will be sent'}</span>
+        </div>
+        <div className={`mouse-break-panel ${physicalMouseBreakActive ? 'triggered' : ''}`}>
+          <div><b>Physical mouse takeover</b><p>When enabled, moving or clicking your real mouse immediately pauses gesture-generated pointer and action sequences. Your physical mouse remains usable. This gives you manual control when a calibrated gesture is missed or behaves unexpectedly. It does not guess or execute the missed command for you.</p><label className="toggle-row"><input type="checkbox" checked={physicalMouseBreakEnabled} onChange={event => togglePhysicalMouseBreak(event.target.checked)} /> Enable physical-mouse break</label></div>
+          <div className="mouse-break-actions"><span className="mini-status">{physicalMouseBreakActive ? 'MANUAL OVERRIDE ACTIVE · HAND CONTROL PAUSED' : physicalMouseBreakEnabled ? 'MONITORING PHYSICAL MOUSE' : 'PHYSICAL OVERRIDE OFF'}</span><button className="secondary-button" disabled={!physicalMouseBreakActive} onClick={resumeGestureControl}>Resume hand control</button></div>
+        </div>
+        <div className="control-grid">
+          <div className="control-card">
+            <div className="control-card-title"><MousePointer2 size={17}/><b>Hand cursor</b></div>
+            <p>Move your palm through the camera preview to move the Windows pointer. Requires a detected hand and 78% handedness confidence.</p>
+            <button className="secondary-button" disabled={!desktopArmed || !cameraOn} onClick={() => setPointerFollow(v => !v)}>{pointerFollow ? 'Pause hand cursor' : 'Enable hand cursor'}</button>
+            <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_click', {button:'left', double:false})}>Test left click</button>
+            <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_click', {button:'right', double:false})}>Test right click</button>
+            <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_scroll', {steps:-2})}>Scroll up</button>
+            <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_scroll', {steps:2})}>Scroll down</button>
+          </div>
+          <div className="control-card">
+            <div className="control-card-title"><Hand size={17}/><b>Pinch gesture</b></div>
+            <p>Hold thumb and index fingertip together for 550 ms to issue one left click. Release before another click can register.</p>
+            <button className="secondary-button" disabled={!desktopArmed || !cameraOn} onClick={() => { setPinchClickEnabled(v => !v); pinchStartedAt.current = null; pinchFired.current = false; }}>{pinchClickEnabled ? 'Disable pinch-click' : 'Enable pinch-click'}</button>
+            <div className="mini-status">{pinchClickEnabled ? 'Pinch-click enabled' : 'Pinch-click disabled'}</div>
+          </div>
+          <div className="control-card">
+            <div className="control-card-title"><Keyboard size={17}/><b>Keyboard and windows</b></div>
+            <p>Use an explicit, restricted shortcut list. Text entry is limited to 280 characters per action.</p>
+            <div className="shortcut-buttons">
+              <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'alt_tab'})}>Alt + Tab</button>
+              <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'task_view'})}>Task View</button>
+              <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'show_desktop'})}>Show desktop</button>
+              <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'maximize_window'})}>Maximize</button>
+            </div>
+            <input className="type-test" aria-label="Text to type" maxLength={280} value={textToType} onChange={e => setTextToType(e.target.value)} placeholder="Test text to type into the focused app" />
+            <button className="secondary-button" disabled={!desktopArmed || !textToType.trim()} onClick={() => runDesktopAction('desktop_type_text', {text:textToType})}>Type into active app</button>
+          </div>
+          <div className="control-card">
+            <div className="control-card-title"><Volume2 size={17}/><b>Media controls</b></div>
+            <p>Send standard Windows media key events to the current media session.</p>
+            <div className="shortcut-buttons">
+              <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'volume_down'})}>Volume −</button>
+              <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'volume_up'})}>Volume +</button>
+              <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'mute'})}>Mute</button>
+              <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'play_pause'})}>Play / Pause</button>
+              <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'previous_track'})}>Previous</button>
+              <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_shortcut', {action:'next_track'})}>Next</button>
+            </div>
+          </div>
+        </div>
+        <div className="desktop-message" role="status">{desktopMessage}</div>
+        <p className="control-warning">Safety note: this uses documented Windows input simulation. Windows may block input to elevated applications or secure screens. Test first in an unsaved document or a harmless window. This preview does not yet provide full UI Automation, drag-and-drop, system tray, or a global emergency hotkey.</p>
+      </section>
+      <footer><span>{appInfo?.name ?? 'GestureForge'} v{appInfo?.version ?? '0.2.0'}</span><span>Target: {appInfo?.platform_target ?? 'Windows 10 64-bit'} · {appInfo?.status ?? 'foundation'}</span></footer>
+    </main>
+  </div>;
+}

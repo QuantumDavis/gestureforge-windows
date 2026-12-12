@@ -1,0 +1,24 @@
+[package]
+name = "gestureforge"
+version = "0.3.0"
+description = "Local-first hand gesture accessibility studio"
+authors = ["GestureForge"]
+edition = "2021"
+
+[lib]
+name = "gestureforge_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging"
+] }
