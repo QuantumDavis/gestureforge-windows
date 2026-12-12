@@ -21,6 +21,10 @@ jobs:
         run: |
           $archive = "GestureForge-Windows10-v0.3.0-Source.zip"
           if (-not (Test-Path $archive)) {
+            if (Test-Path "package.json") {
+              Write-Host "Source already imported; skipping extraction."
+              exit 0
+            }
             throw "Could not find $archive in the repository root."
           }
           $temporary = Join-Path $env:RUNNER_TEMP "gestureforge-import"
@@ -58,6 +62,28 @@ jobs:
 
       - name: Install JavaScript dependencies
         run: npm install
+
+      - name: Generate app icons
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "src-tauri/icons/icon.ico")) {
+            Add-Type -AssemblyName System.Drawing
+            $bmp = New-Object System.Drawing.Bitmap 1024, 1024
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.Clear([System.Drawing.Color]::FromArgb(255, 32, 32, 48))
+            $font = New-Object System.Drawing.Font("Arial", 520, [System.Drawing.FontStyle]::Bold)
+            $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
+            $format = New-Object System.Drawing.StringFormat
+            $format.Alignment = [System.Drawing.StringAlignment]::Center
+            $format.LineAlignment = [System.Drawing.StringAlignment]::Center
+            $rect = New-Object System.Drawing.RectangleF(0, 0, 1024, 1024)
+            $g.DrawString("G", $font, $brush, $rect, $format)
+            $bmp.Save("$PWD/app-icon.png", [System.Drawing.Imaging.ImageFormat]::Png)
+            $g.Dispose()
+            $bmp.Dispose()
+            npm run tauri -- icon app-icon.png --output src-tauri/icons
+          }
+          Get-ChildItem src-tauri/icons
 
       - name: Test GestureForge engine
         run: npm run test:engine
