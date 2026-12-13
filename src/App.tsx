@@ -65,6 +65,10 @@ export default function App() {
   const [desktopArmed, setDesktopArmed] = useState(false);
   const [pointerFollow, setPointerFollow] = useState(false);
   const [pointerStatus, setPointerStatus] = useState('Hand cursor off.');
+  const [delegateUsed, setDelegateUsed] = useState('—');
+  const [perfReadout, setPerfReadout] = useState('');
+  const frameTimesRef = useRef<number[]>([]);
+  const delegateUsedRef = useRef('—');
   const [pinchClickEnabled, setPinchClickEnabled] = useState(false);
   const [desktopMessage, setDesktopMessage] = useState('Desktop control is disarmed.');
   const [textToType, setTextToType] = useState('MediaGestureMate test');
@@ -281,11 +285,18 @@ export default function App() {
     setModelLoading(true);
     try {
       const vision = await FilesetResolver.forVisionTasks(WASM_URL);
-      landmarkerRef.current = await HandLandmarker.createFromOptions(vision, {
-        baseOptions: { modelAssetPath: MODEL_URL, delegate: 'CPU' },
-        runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: 0.55,
+      const options = (delegate: 'GPU' | 'CPU') => ({
+        baseOptions: { modelAssetPath: MODEL_URL, delegate },
+        runningMode: 'VIDEO' as const, numHands: 2, minHandDetectionConfidence: 0.55,
         minHandPresenceConfidence: 0.55, minTrackingConfidence: 0.55
       });
+      try {
+        landmarkerRef.current = await HandLandmarker.createFromOptions(vision, options('GPU'));
+        setDelegateUsed('GPU'); delegateUsedRef.current = 'GPU';
+      } catch {
+        landmarkerRef.current = await HandLandmarker.createFromOptions(vision, options('CPU'));
+        setDelegateUsed('CPU'); delegateUsedRef.current = 'CPU';
+      }
       setModelReady(true);
     } finally { setModelLoading(false); }
   }
@@ -456,11 +467,11 @@ export default function App() {
       const score = results.handedness?.[index]?.[0]?.score ?? 0;
       seenSides.add(side);
       if (score >= 0.78) {
-        handConfirmRef.current[side] = (handConfirmRef.current[side] ?? 0) + 1;
+        if (!handConfirmRef.current[side]) handConfirmRef.current[side] = now;
       } else {
         handConfirmRef.current[side] = 0;
       }
-      const confirmed = (handConfirmRef.current[side] ?? 0) >= 10;
+      const confirmed = handConfirmRef.current[side] > 0 && now - handConfirmRef.current[side] >= 120;
       // Calibration step: graphical bones/joints superimposed on the
       // camera-media retrieval — assigned combination bright with joint
       // numbers, unassigned structure faint.
@@ -509,7 +520,7 @@ export default function App() {
           side: results.handedness?.[index]?.[0]?.categoryName ?? `Hand ${index + 1}`,
           score: Math.round((results.handedness?.[index]?.[0]?.score ?? 0) * 100),
         }))
-        .filter(h => (handConfirmRef.current[h.side] ?? 0) >= 10);
+        .filter(h => handConfirmRef.current[h.side] > 0 && now - handConfirmRef.current[h.side] >= 120);
       return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
     });
   }
@@ -520,7 +531,15 @@ export default function App() {
     if (!video || !model) return;
     if (video.currentTime !== lastVideoTime.current && video.readyState >= 2) {
       lastVideoTime.current = video.currentTime;
-      draw(model.detectForVideo(video, performance.now()));
+      const started = performance.now();
+      draw(model.detectForVideo(video, started));
+      const inferenceMs = performance.now() - started;
+      const times = frameTimesRef.current;
+      times.push(started);
+      while (times.length > 0 && started - times[0] > 1000) times.shift();
+      if (times.length % 15 === 0) {
+        setPerfReadout(`${times.length} fps · ${inferenceMs.toFixed(1)} ms inference · ${delegateUsedRef.current} delegate`);
+      }
     }
     rafRef.current = requestAnimationFrame(loop);
   }
@@ -722,6 +741,7 @@ export default function App() {
             {cameraOn && <div className="tracking-tag"><i/>{confirmedHands.length > 0 ? `HANDS CONFIRMED: ${confirmedHands.map(h => `${h.side} ${h.score}%`).join(' · ')}` : tracking ? 'HAND DETECTED — CONFIRMING…' : 'SEARCHING FOR HAND'}</div>}
             {cameraOn && <div className="projection-layer" aria-hidden="true">
               <div className="operable-range" />
+              {perfReadout && <div className="projected-perf">{perfReadout}</div>}
               {projectedCursor && <>
                 <div className="projected-cursor" style={{ left: `${10 + projectedCursor.x * 80}%`, top: `${10 + projectedCursor.y * 80}%` }} />
                 <div className="projected-label" style={{ left: `${10 + projectedCursor.x * 80}%`, top: `${10 + projectedCursor.y * 80}%` }}>{gestureMatchName} · {gestureMatchScore}%</div>
