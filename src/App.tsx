@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Camera, CameraOff, Hand, ShieldCheck, Activity, Settings, CircleStop, MousePointer2, Mouse, Keyboard, Volume2, Power, ShieldAlert } from 'lucide-react';
 import { FilesetResolver, HandLandmarker } from '@mediapipe/tasks-vision';
-import { averageDescriptors, describeAction, describeHand, isGestureDefinition, scoreTemplate, type GestureAction, type GestureDefinition, type HandLandmark } from './gestureEngine';
+import { averageDescriptors, describeAction, describeHand, isGestureDefinition, JOINT_GROUPS, scoreTemplate, type GestureAction, type GestureDefinition, type HandLandmark } from './gestureEngine';
 
 type AppInfo = { name: string; version: string; platform_target: string; desktop_control_available: boolean; status: string };
 type MouseOverrideStatus = { enabled: boolean; active: boolean; supported: boolean };
@@ -29,6 +29,10 @@ export default function App() {
   const calibrationLastCapture = useRef(0);
   const calibrationActiveRef = useRef(false);
   const calibrationNameRef = useRef('My gesture');
+  const calibrationJointsRef = useRef<number[]>(Array.from({ length: 21 }, (_, i) => i));
+  // Progressive training target: when set, new samples fold into that
+  // gesture's existing template instead of creating a new gesture.
+  const trainingTargetRef = useRef<string | null>(null);
   const calibrationActionsRef = useRef<GestureAction[]>([{ type: 'click', button: 'left' }]);
   const activeGestureRef = useRef<{ id: string; startedAt: number } | null>(null);
   const firedGestureRef = useRef<string | null>(null);
@@ -68,6 +72,7 @@ export default function App() {
     } catch { return []; }
   });
   const [gestureName, setGestureName] = useState('My gesture');
+  const [selectedJoints, setSelectedJoints] = useState<number[]>(Array.from({ length: 21 }, (_, i) => i));
   const [gestureActions, setGestureActions] = useState<GestureAction[]>([{ type: 'click', button: 'left' }]);
   const [actionPreset, setActionPreset] = useState('left_click');
   const [calibrationActive, setCalibrationActive] = useState(false);
@@ -196,6 +201,7 @@ export default function App() {
     if (desktopArmedRef.current) { setDesktopMessage('Disarm desktop control before calibration so calibration poses cannot trigger actions.'); return; }
     if (!gestureName.trim() || gestureActions.length === 0) { setDesktopMessage('Enter a gesture name and add at least one action.'); return; }
     calibrationNameRef.current = gestureName.trim().slice(0, 40);
+    calibrationJointsRef.current = [...selectedJoints].sort((a, b) => a - b);
     calibrationActionsRef.current = [...gestureActions];
     calibrationSamplesRef.current = [];
     calibrationLastCapture.current = 0;
@@ -205,7 +211,22 @@ export default function App() {
     setDesktopMessage('Calibration started. Hold one comfortable hand pose steady in the camera for 15 samples.');
   }
 
+  function beginTraining(definition: GestureDefinition) {
+    if (!cameraOn) { setDesktopMessage('Start the camera before training a gesture.'); return; }
+    if (desktopArmedRef.current) { setDesktopMessage('Disarm desktop control before training so poses cannot trigger actions.'); return; }
+    trainingTargetRef.current = definition.id;
+    calibrationNameRef.current = definition.name;
+    calibrationJointsRef.current = definition.joints ? [...definition.joints] : Array.from({ length: 21 }, (_, i) => i);
+    calibrationSamplesRef.current = [];
+    calibrationLastCapture.current = 0;
+    calibrationActiveRef.current = true;
+    setCalibrationCount(0);
+    setCalibrationActive(true);
+    setDesktopMessage(`Progressive training for "${definition.name}": hold the pose steady for 15 more samples. They fold into its existing ${definition.sampleCount ?? 15} samples.`);
+  }
+
   function cancelCalibration() {
+    trainingTargetRef.current = null;
     calibrationActiveRef.current = false;
     calibrationSamplesRef.current = [];
     setCalibrationActive(false);
@@ -291,11 +312,12 @@ export default function App() {
     }
     const handScore = results.handedness?.[0]?.[0]?.score ?? 0;
     const descriptor = describeHand(hand as HandLandmark[]);
+    const calibrationDescriptor = describeHand(hand as HandLandmark[], calibrationJointsRef.current);
 
     // Collect calibration samples independently of the execution arm state.
-    if (calibrationActiveRef.current && descriptor && handScore >= 0.78 && now - calibrationLastCapture.current >= 45) {
+    if (calibrationActiveRef.current && calibrationDescriptor && handScore >= 0.78 && now - calibrationLastCapture.current >= 45) {
       calibrationLastCapture.current = now;
-      calibrationSamplesRef.current.push(descriptor);
+      calibrationSamplesRef.current.push(calibrationDescriptor);
       const count = calibrationSamplesRef.current.length;
       setCalibrationCount(count);
       if (count >= 15) {
@@ -303,15 +325,29 @@ export default function App() {
         calibrationActiveRef.current = false;
         setCalibrationActive(false);
         if (template) {
-          const created: GestureDefinition = {
-            id: `gesture-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-            name: calibrationNameRef.current, template,
-            actions: [...calibrationActionsRef.current], holdMs: 850, cooldownMs: 1400,
-            enabled: true, createdAt: Date.now(),
-          };
-          persistGestureDefinitions([...gestureDefinitionsRef.current, created]);
-          setDesktopMessage(`Calibrated “${created.name}” from 15 hand samples. It is saved locally and ready to test.`);
-        } else { setDesktopMessage('Calibration failed: the hand shape was not stable enough. Try again.'); }
+          const targetId = trainingTargetRef.current;
+          trainingTargetRef.current = null;
+          const existing = targetId ? gestureDefinitionsRef.current.find(d => d.id === targetId) : undefined;
+          if (existing && existing.template.length === template.length) {
+            // Progressive training: weighted running average, so every
+            // sample ever given counts equally in the identifier.
+            const prior = existing.sampleCount ?? 15;
+            const added = calibrationSamplesRef.current.length;
+            const merged = existing.template.map((value, i) => (value * prior + template[i] * added) / (prior + added));
+            persistGestureDefinitions(gestureDefinitionsRef.current.map(d =>
+              d.id === existing.id ? { ...d, template: merged, sampleCount: prior + added } : d));
+            setDesktopMessage(`Trained "${existing.name}" with ${added} more samples (${prior + added} total). Recognition should be steadier now.`);
+          } else {
+            const created: GestureDefinition = {
+              id: `gesture-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              name: calibrationNameRef.current, template, joints: [...calibrationJointsRef.current], sampleCount: 15,
+              actions: [...calibrationActionsRef.current], holdMs: 850, cooldownMs: 1400,
+              enabled: true, createdAt: Date.now(),
+            };
+            persistGestureDefinitions([...gestureDefinitionsRef.current, created]);
+            setDesktopMessage(`Calibrated "${created.name}" from 15 hand samples. It is saved locally and ready to test.`);
+          }
+        } else { trainingTargetRef.current = null; setDesktopMessage('Calibration failed: the hand shape was not stable enough. Try again.'); }
         calibrationSamplesRef.current = [];
       }
     }
@@ -326,7 +362,8 @@ export default function App() {
     if (descriptor && handScore >= 0.78 && !calibrationActiveRef.current) {
       for (const definition of gestureDefinitionsRef.current) {
         if (!definition.enabled) continue;
-        const score = scoreTemplate(definition.template, descriptor);
+        const subset = definition.joints ? describeHand(hand as HandLandmark[], definition.joints) : descriptor;
+        const score = subset ? scoreTemplate(definition.template, subset) : 0;
         if (score > bestScore) { bestScore = score; bestGesture = definition; }
       }
     }
@@ -669,7 +706,21 @@ export default function App() {
             <div className="action-adder"><select className="type-test" value={actionPreset} onChange={event => setActionPreset(event.target.value)} aria-label="Action to add">
               <option value="left_click">Left click</option><option value="right_click">Right click</option><option value="double_click">Double click</option><option value="scroll_down">Scroll down</option><option value="scroll_up">Scroll up</option><option value="alt_tab">Alt + Tab</option><option value="show_desktop">Show desktop</option><option value="play_pause">Play / Pause</option><option value="type_text">Type the text above</option>
             </select><button className="secondary-button" disabled={gestureActions.length >= 5} onClick={addGestureAction}>Add action</button></div>
-            <button className="primary-button" disabled={!cameraOn || desktopArmed || calibrationActive || gestureActions.length === 0 || !gestureName.trim()} onClick={beginCalibration}>{calibrationActive ? `Calibrating ${calibrationCount}/15…` : 'Start 15-sample calibration'}</button>
+            <div className="action-sequence">
+              <b>Bone/joint combination for this calibration ({selectedJoints.length}/21 joints)</b>
+              <div className="joint-groups">
+                {JOINT_GROUPS.map(group => {
+                  const allOn = group.joints.every(j => selectedJoints.includes(j));
+                  return <button key={group.name} type="button" className={allOn ? 'joint-chip on' : 'joint-chip'} onClick={() => setSelectedJoints(prev => allOn ? prev.filter(j => !group.joints.includes(j)) : [...new Set([...prev, ...group.joints])].sort((a, b) => a - b))}>{group.name}</button>;
+                })}
+                <button type="button" className="joint-chip" onClick={() => setSelectedJoints(Array.from({ length: 21 }, (_, i) => i))}>All</button>
+              </div>
+              <div className="joint-grid">
+                {Array.from({ length: 21 }, (_, joint) => <button key={joint} type="button" title={`Joint ${joint}`} className={selectedJoints.includes(joint) ? 'joint-cell on' : 'joint-cell'} onClick={() => setSelectedJoints(prev => prev.includes(joint) ? prev.filter(j => j !== joint) : [...prev, joint].sort((a, b) => a - b))}>{joint}</button>)}
+              </div>
+              <span className="mini-status">Only the assigned joints define this pose — fewer joints, faster and more specific recognition. Minimum 2.</span>
+            </div>
+            <button className="primary-button" disabled={!cameraOn || desktopArmed || calibrationActive || gestureActions.length === 0 || !gestureName.trim() || selectedJoints.length < 2} onClick={beginCalibration}>{calibrationActive ? `Calibrating ${calibrationCount}/15…` : 'Start 15-sample calibration'}</button>
             {calibrationActive && <button className="stop-button" onClick={cancelCalibration}>Cancel calibration</button>}
             <div className="mini-status">{calibrationActive ? `Captured ${calibrationCount} of 15 samples. Hold the same pose steady.` : 'Calibration is observational; it cannot execute actions.'}</div>
           </div>
@@ -682,7 +733,7 @@ export default function App() {
             <div className="mini-status">Tracking-loss break: active. Losing the hand or confidence cancels a pending sequence.</div>
             <div className="gesture-library-list">
               {gestureDefinitions.length === 0 && <span className="empty-library">No calibrated gestures saved yet.</span>}
-              {gestureDefinitions.map(definition => <div className="saved-gesture" key={definition.id}><label><input type="checkbox" checked={definition.enabled} onChange={event => toggleGestureEnabled(definition.id, event.target.checked)} /><span><b>{definition.name}</b><small>{definition.actions.map(describeAction).join(' → ')}</small></span></label><button className="remove-action" onClick={() => deleteGesture(definition.id)} aria-label={`Delete ${definition.name}`}>×</button></div>)}
+              {gestureDefinitions.map(definition => <div className="saved-gesture" key={definition.id}><label><input type="checkbox" checked={definition.enabled} onChange={event => toggleGestureEnabled(definition.id, event.target.checked)} /><span><b>{definition.name}</b><small>{definition.actions.map(describeAction).join(' → ')} · {definition.joints ? `${definition.joints.length} joints assigned` : 'full 21-joint structure'} · {definition.sampleCount ?? 15} samples</small></span></label><button className="secondary-button" disabled={!cameraOn || desktopArmed || calibrationActive} onClick={() => beginTraining(definition)}>Train +15</button><button className="remove-action" onClick={() => deleteGesture(definition.id)} aria-label={`Delete ${definition.name}`}>×</button></div>)}
             </div>
           </div>
         </div>

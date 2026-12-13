@@ -12,3 +12,11 @@
 .message-box h3{margin:0 0 12px;color:#e6eef3;font-size:14px}
 .message-box p{margin:0 0 10px;color:#a7b6c0;font-size:12px;line-height:1.6}
 .message-box-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
+
+/* Bone/joint combination editor */
+.joint-groups{display:flex;gap:6px;flex-wrap:wrap}
+.joint-chip{border:1px solid #35444f;border-radius:20px;background:#202c36;color:#9fb0ba;padding:5px 10px;font:600 10px 'Segoe UI';cursor:pointer}
+.joint-chip.on{border-color:#54d2ad;color:#6fe0bd;background:#17352e}
+.joint-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
+.joint-cell{border:1px solid #2b3842;border-radius:6px;background:#0d151d;color:#71818e;padding:6px 0;font:600 10px 'Segoe UI';cursor:pointer}
+.joint-cell.on{border-color:#54d2ad;color:#0b1715;background:#54d2ad}

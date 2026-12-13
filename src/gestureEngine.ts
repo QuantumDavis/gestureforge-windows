@@ -22,6 +22,11 @@ export type GestureDefinition = {
   id: string;
   name: string;
   template: number[];
+  // Independent bone/joint combination assigned to this calibration.
+  // Absent = full 21-joint structure (legacy calibrations).
+  joints?: number[];
+  // Total samples folded into the template; grows with progressive training.
+  sampleCount?: number;
   actions: GestureAction[];
   holdMs: number;
   cooldownMs: number;
@@ -33,17 +38,30 @@ const LANDMARK_COUNT = 21;
 const NORMALIZATION_PAIR: [number, number] = [0, 9];
 export const TEMPLATE_TOLERANCE = 0.24;
 
-export function describeHand(landmarks: readonly HandLandmark[]): number[] | null {
+export const JOINT_GROUPS: { name: string; joints: number[] }[] = [
+  { name: 'Wrist', joints: [0] },
+  { name: 'Thumb', joints: [1, 2, 3, 4] },
+  { name: 'Index', joints: [5, 6, 7, 8] },
+  { name: 'Middle', joints: [9, 10, 11, 12] },
+  { name: 'Ring', joints: [13, 14, 15, 16] },
+  { name: 'Pinky', joints: [17, 18, 19, 20] },
+];
+
+export function describeHand(landmarks: readonly HandLandmark[], joints?: readonly number[]): number[] | null {
   if (landmarks.length < LANDMARK_COUNT) return null;
   const anchorA = landmarks[NORMALIZATION_PAIR[0]];
   const anchorB = landmarks[NORMALIZATION_PAIR[1]];
   const scale = distance3(anchorA, anchorB);
   if (!Number.isFinite(scale) || scale < 0.025) return null;
 
+  const selected = joints && joints.length >= 2
+    ? [...new Set(joints)].filter(j => j >= 0 && j < LANDMARK_COUNT).sort((a, b) => a - b)
+    : Array.from({ length: LANDMARK_COUNT }, (_, i) => i);
+  if (selected.length < 2) return null;
   const descriptor: number[] = [];
-  for (let i = 0; i < LANDMARK_COUNT; i += 1) {
-    for (let j = i + 1; j < LANDMARK_COUNT; j += 1) {
-      descriptor.push(distance3(landmarks[i], landmarks[j]) / scale);
+  for (let i = 0; i < selected.length; i += 1) {
+    for (let j = i + 1; j < selected.length; j += 1) {
+      descriptor.push(distance3(landmarks[selected[i]], landmarks[selected[j]]) / scale);
     }
   }
   return descriptor;
@@ -84,7 +102,10 @@ export function isGestureDefinition(value: unknown): value is GestureDefinition 
   const item = value as Partial<GestureDefinition>;
   return typeof item.id === 'string'
     && typeof item.name === 'string'
-    && Array.isArray(item.template) && item.template.length === 210
+    && Array.isArray(item.template) && item.template.length >= 1
+    && (item.joints === undefined || (Array.isArray(item.joints) && item.joints.length >= 2
+      && item.joints.every(j => Number.isInteger(j) && j >= 0 && j < LANDMARK_COUNT)
+      && item.template.length === (item.joints.length * (item.joints.length - 1)) / 2))
     && item.template.every(n => typeof n === 'number' && Number.isFinite(n))
     && Array.isArray(item.actions) && item.actions.length >= 1 && item.actions.length <= 5
     && typeof item.holdMs === 'number' && item.holdMs >= 300 && item.holdMs <= 3000
