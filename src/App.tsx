@@ -45,6 +45,10 @@ export default function App() {
   const cameraProbeRef = useRef<Promise<boolean> | null>(null);
   const [cameraError, setCameraError] = useState('');
   const [tracking, setTracking] = useState(false);
+  // Hands' confirmed utilization inside the operating window: each hand is
+  // confirmed only after sustained detection at/above the confidence gate.
+  const [confirmedHands, setConfirmedHands] = useState<{ side: string; score: number }[]>([]);
+  const handConfirmRef = useRef<Record<string, number>>({});
   const [confidence, setConfidence] = useState(0);
   const [landmarkCount, setLandmarkCount] = useState(0);
   const [modelReady, setModelReady] = useState(false);
@@ -253,7 +257,7 @@ export default function App() {
       const vision = await FilesetResolver.forVisionTasks(WASM_URL);
       landmarkerRef.current = await HandLandmarker.createFromOptions(vision, {
         baseOptions: { modelAssetPath: MODEL_URL, delegate: 'CPU' },
-        runningMode: 'VIDEO', numHands: 1, minHandDetectionConfidence: 0.55,
+        runningMode: 'VIDEO', numHands: 2, minHandDetectionConfidence: 0.55,
         minHandPresenceConfidence: 0.55, minTrackingConfidence: 0.55
       });
       setModelReady(true);
@@ -281,7 +285,7 @@ export default function App() {
       pinchStartedAt.current = null; pinchFired.current = false;
       if (now - lastMetricsUpdate.current >= 150) {
         lastMetricsUpdate.current = now;
-        setTracking(false); setConfidence(0); setLandmarkCount(0);
+        setTracking(false); setConfidence(0); setLandmarkCount(0); setConfirmedHands([]); handConfirmRef.current = {};
       }
       return;
     }
@@ -385,13 +389,52 @@ export default function App() {
       setConfidence(Math.round(handScore * 100));
     }
     const links = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
-    ctx.lineWidth = 3; ctx.strokeStyle = '#4bd6b0';
-    for (const [a,b] of links) {
-      ctx.beginPath(); ctx.moveTo(hand[a].x * canvas.width, hand[a].y * canvas.height);
-      ctx.lineTo(hand[b].x * canvas.width, hand[b].y * canvas.height); ctx.stroke();
+    // Draw every detected hand in the operating window; primary hand drives
+    // control logic above, both hands render with handedness labels.
+    const allHands = results.landmarks ?? [];
+    const seenSides = new Set<string>();
+    allHands.forEach((h, index) => {
+      const side = results.handedness?.[index]?.[0]?.categoryName ?? `Hand ${index + 1}`;
+      const score = results.handedness?.[index]?.[0]?.score ?? 0;
+      seenSides.add(side);
+      if (score >= 0.78) {
+        handConfirmRef.current[side] = (handConfirmRef.current[side] ?? 0) + 1;
+      } else {
+        handConfirmRef.current[side] = 0;
+      }
+      const confirmed = (handConfirmRef.current[side] ?? 0) >= 10;
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = confirmed ? '#4bd6b0' : '#e6b56d';
+      for (const [a,b] of links) {
+        ctx.beginPath(); ctx.moveTo(h[a].x * canvas.width, h[a].y * canvas.height);
+        ctx.lineTo(h[b].x * canvas.width, h[b].y * canvas.height); ctx.stroke();
+      }
+      ctx.fillStyle = '#ffffff';
+      for (const p of h) { ctx.beginPath(); ctx.arc(p.x * canvas.width, p.y * canvas.height, 4, 0, Math.PI * 2); ctx.fill(); }
+      // Label (canvas is mirrored for display; flip text back so it reads correctly)
+      ctx.save();
+      ctx.translate(canvas.width, 0); ctx.scale(-1, 1);
+      ctx.font = "600 15px 'Segoe UI'";
+      ctx.fillStyle = confirmed ? '#4bd6b0' : '#e6b56d';
+      const label = `${side} ${Math.round(score * 100)}%${confirmed ? ' CONFIRMED' : ''}`;
+      ctx.fillText(label, canvas.width - h[0].x * canvas.width - ctx.measureText(label).width / 2, h[0].y * canvas.height + 26);
+      ctx.restore();
+    });
+    for (const side of Object.keys(handConfirmRef.current)) {
+      if (!seenSides.has(side)) handConfirmRef.current[side] = 0;
     }
-    ctx.fillStyle = '#ffffff';
-    for (const p of hand) { ctx.beginPath(); ctx.arc(p.x * canvas.width, p.y * canvas.height, 4, 0, Math.PI * 2); ctx.fill(); }
+    if (now - lastMetricsUpdate.current < 1) {
+      // metrics already updated above this frame
+    }
+    setConfirmedHands(prev => {
+      const next = allHands
+        .map((_, index) => ({
+          side: results.handedness?.[index]?.[0]?.categoryName ?? `Hand ${index + 1}`,
+          score: Math.round((results.handedness?.[index]?.[0]?.score ?? 0) * 100),
+        }))
+        .filter(h => (handConfirmRef.current[h.side] ?? 0) >= 10);
+      return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+    });
   }
 
   function loop() {
@@ -599,7 +642,7 @@ export default function App() {
             <video ref={videoRef} className="camera-video" muted playsInline />
             <canvas ref={canvasRef} className="landmark-canvas" />
             {!cameraOn && <div className="preview-empty"><div className="camera-icon"><CameraOff size={27}/></div><b>Camera is paused</b><span>Start the camera to begin local hand tracking.</span></div>}
-            {cameraOn && <div className="tracking-tag"><i/>{tracking ? 'HAND DETECTED' : 'SEARCHING FOR HAND'}</div>}
+            {cameraOn && <div className="tracking-tag"><i/>{confirmedHands.length > 0 ? `HANDS CONFIRMED: ${confirmedHands.map(h => `${h.side} ${h.score}%`).join(' · ')}` : tracking ? 'HAND DETECTED — CONFIRMING…' : 'SEARCHING FOR HAND'}</div>}
           </div>
           <div className="camera-actions"><button className="primary-button" onClick={cameraOn ? stopCamera : startCamera} disabled={modelLoading}>{cameraOn ? <><CameraOff size={16}/> Stop camera</> : <><Camera size={16}/> {modelLoading ? 'Loading tracker…' : 'Start camera'}</>}</button><button className="stop-button" onClick={stopCamera}><CircleStop size={16}/> Privacy pause</button></div>
           {cameraError && <p className="error-message">{cameraError}</p>}
