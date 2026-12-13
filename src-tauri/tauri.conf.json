@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "GestureForge",
+  "productName": "MediaGestureMate",
   "version": "0.3.0",
-  "identifier": "app.gestureforge.desktop",
+  "identifier": "app.mediagesturemate.desktop",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://127.0.0.1:1420",
@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "GestureForge",
+        "title": "Media Gesture Mate",
         "width": 1180,
         "height": 760,
         "minWidth": 960,
