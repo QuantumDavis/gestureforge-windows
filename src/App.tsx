@@ -49,12 +49,12 @@ export default function App() {
   const [pointerFollow, setPointerFollow] = useState(false);
   const [pinchClickEnabled, setPinchClickEnabled] = useState(false);
   const [desktopMessage, setDesktopMessage] = useState('Desktop control is disarmed.');
-  const [textToType, setTextToType] = useState('GestureForge test');
+  const [textToType, setTextToType] = useState('MediaGestureMate test');
   const [physicalMouseBreakEnabled, setPhysicalMouseBreakEnabled] = useState(true);
   const [physicalMouseBreakActive, setPhysicalMouseBreakActive] = useState(false);
   const [gestureDefinitions, setGestureDefinitions] = useState<GestureDefinition[]>(() => {
     try {
-      const stored = JSON.parse(localStorage.getItem('gestureforge.gestures.v1') ?? '[]') as unknown[];
+      const stored = JSON.parse(localStorage.getItem('mediagesturemate.gestures.v1') ?? '[]') as unknown[];
       return stored.filter(isGestureDefinition);
     } catch { return []; }
   });
@@ -152,7 +152,7 @@ export default function App() {
   function persistGestureDefinitions(next: GestureDefinition[]) {
     gestureDefinitionsRef.current = next;
     setGestureDefinitions(next);
-    try { localStorage.setItem('gestureforge.gestures.v1', JSON.stringify(next)); }
+    try { localStorage.setItem('mediagesturemate.gestures.v1', JSON.stringify(next)); }
     catch (error) { setDesktopMessage(`Could not save the local gesture library: ${String(error)}`); }
   }
 
@@ -439,7 +439,7 @@ export default function App() {
 
   return <div className="app-shell">
     <aside className="sidebar">
-      <div className="brand"><div className="brand-mark"><Hand size={23}/></div><div><b>GestureForge</b><small>HANDS-FREE CONTROL</small></div></div>
+      <div className="brand"><div className="brand-mark"><Hand size={23}/></div><div><b>MediaGestureMate</b><small>HANDS-FREE CONTROL</small></div></div>
       <div className="nav-label">WORKSPACE</div>
       <div className="nav-item active"><Activity size={17}/> Gesture Studio</div>
       <div className="nav-item disabled"><Hand size={17}/> Gesture Library <span>SOON</span></div>
@@ -464,7 +464,7 @@ export default function App() {
         </div>
         <div className="right-column">
           <div className="panel metrics-panel"><div className="panel-head"><div><span className="panel-kicker">TRACKING STATUS</span><h3>Live diagnostics</h3></div></div><div className="metric-row"><div><span>Hand detected</span><b>{tracking ? 'Yes' : 'No'}</b></div><div><span>Landmarks</span><b>{landmarkCount} <small>/ 21</small></b></div></div><div className="confidence"><div><span>Handedness confidence</span><b>{confidence}%</b></div><div className="meter"><i style={{width: `${confidence}%`}}/></div></div><div className="model-status"><span className={`dot ${modelReady ? 'good' : ''}`}/>{modelReady ? 'Hand tracking model ready' : modelLoading ? 'Loading model…' : 'Model not loaded'}</div></div>
-          <div className="panel safety-panel"><div className="safety-icon"><ShieldCheck size={19}/></div><div><h3>Execution safeguard</h3><p>Desktop actions are unavailable until you explicitly arm them. Recognition and execution are separate. Emergency Stop disarms all GestureForge actions.</p><span className="safe-label">DEFAULT STATE: DISARMED</span></div></div>
+          <div className="panel safety-panel"><div className="safety-icon"><ShieldCheck size={19}/></div><div><h3>Execution safeguard</h3><p>Desktop actions are unavailable until you explicitly arm them. Recognition and execution are separate. Emergency Stop disarms all MediaGestureMate actions.</p><span className="safe-label">DEFAULT STATE: DISARMED</span></div></div>
           <div className="panel next-panel"><span className="panel-kicker">SUPPORTED IN THIS BUILD</span><h3>Windows input bridge</h3><p>Pointer positioning, left/right/middle click, bounded scrolling, approved keyboard shortcuts, text entry, window switching, and media keys.</p><div className="progress-line"><i style={{width:'55%'}}/></div><small>UI Automation and drag-and-drop remain future work.</small></div>
         </div>
       </section>
@@ -504,7 +504,7 @@ export default function App() {
 
       <section className="panel desktop-panel">
         <div className="panel-head"><div><span className="panel-kicker">NATIVE WINDOWS ACCESSIBILITY</span><h3>Desktop control</h3></div><div className={`status ${desktopArmed ? 'on' : ''}`}><i/>{desktopArmed ? 'ARMED' : 'DISARMED'}</div></div>
-        <p className="control-intro">Arm only when you are ready for GestureForge to affect other Windows applications. Start with manual tests; enable hand-driven pointer and pinch-click separately.</p>
+        <p className="control-intro">Arm only when you are ready for MediaGestureMate to affect other Windows applications. Start with manual tests; enable hand-driven pointer and pinch-click separately.</p>
         <div className="control-toolbar">
           <button className={desktopArmed ? 'stop-button' : 'primary-button'} onClick={toggleDesktopArm} disabled={appInfo !== null && !appInfo.desktop_control_available}><Power size={15}/>{desktopArmed ? 'Disarm desktop control' : 'Arm desktop control'}</button>
           <button className="emergency-button" onClick={stopDesktopControl}><ShieldAlert size={15}/> Emergency Stop</button>
@@ -558,7 +558,7 @@ export default function App() {
         <div className="desktop-message" role="status">{desktopMessage}</div>
         <p className="control-warning">Safety note: this uses documented Windows input simulation. Windows may block input to elevated applications or secure screens. Test first in an unsaved document or a harmless window. This preview does not yet provide full UI Automation, drag-and-drop, system tray, or a global emergency hotkey.</p>
       </section>
-      <footer><span>{appInfo?.name ?? 'GestureForge'} v{appInfo?.version ?? '0.2.0'}</span><span>Target: {appInfo?.platform_target ?? 'Windows 10 64-bit'} · {appInfo?.status ?? 'foundation'}</span></footer>
+      <footer><span>{appInfo?.name ?? 'MediaGestureMate'} v{appInfo?.version ?? '0.2.0'}</span><span>Target: {appInfo?.platform_target ?? 'Windows 10 64-bit'} · {appInfo?.status ?? 'foundation'}</span></footer>
     </main>
   </div>;
 }
