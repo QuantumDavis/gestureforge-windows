@@ -1,4 +1,4 @@
-# GestureForge — Windows 10 v0.3.0 Build and Test Report
+# MediaGestureMate — Windows 10 v0.3.0 Build and Test Report
 
 **Report date:** 2026-12-12  
 **Target:** Windows 10, 64-bit  
@@ -52,19 +52,19 @@ This development workspace is a Linux container and lacks `rustc`, `cargo`, NSIS
 
 The repository includes `.github/workflows/windows-installer.yml`, which is configured to build on a hosted `windows-2022` GitHub Actions runner and upload the NSIS `.exe` as a workflow artifact. The workflow has not yet been run because the source has not been placed in an accessible GitHub repository and no CI run has been triggered.
 
-Once the project is in a GitHub repository, the build can be launched from the repository's **Actions** page using the **Build Windows installer** workflow. This requires no local PowerShell or command-terminal use. A GitHub account/repository connection is the remaining workflow dependency. After a successful run, download the `GestureForge-Windows-Installer` artifact and extract the `.exe` installer.
+Once the project is in a GitHub repository, the build can be launched from the repository's **Actions** page using the **Build Windows installer** workflow. This requires no local PowerShell or command-terminal use. A GitHub account/repository connection is the remaining workflow dependency. After a successful run, download the `MediaGestureMate-Windows-Installer` artifact and extract the `.exe` installer.
 
 ## Next acceptance tests on Windows 10
 
 1. Install and launch the produced `.exe`.
-2. Confirm Windows camera privacy settings allow GestureForge to access the webcam; verify camera on/off and privacy pause.
+2. Confirm Windows camera privacy settings allow MediaGestureMate to access the webcam; verify camera on/off and privacy pause.
 3. Confirm 21 hand landmarks appear and update as the hand moves.
 4. Calibrate a gesture with a harmless action sequence while desktop control is disarmed; confirm calibration itself does not execute anything.
 5. Arm desktop control, test the sequence in a harmless window, and confirm one execution per hold/cooldown.
 6. Move/click the physical mouse while gesture control is active; confirm the mouse remains usable and gesture control pauses.
 7. Confirm **Resume hand control** is required before gesture actions resume.
 8. Remove the hand from camera view or deliberately break the calibrated pose during a sequence; confirm the sequence stops.
-9. Test **Emergency Stop** and confirm all GestureForge-generated desktop actions stop.
+9. Test **Emergency Stop** and confirm all MediaGestureMate-generated desktop actions stop.
 10. Record Windows build number, webcam model, and any errors.
 
 **Bottom line:** v0.3.0 now contains the requested desktop-control and physical-mouse-break implementation in source. The gesture-engine logic and TypeScript syntax checks passed here. The Windows binary, installer, Windows API compilation, camera behavior, and actual desktop input behavior still require the hosted Windows build and user testing.
