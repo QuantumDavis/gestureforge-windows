@@ -38,6 +38,11 @@ export default function App() {
   const mouseOverrideActiveRef = useRef(false);
   const trackingLostRef = useRef(true);
   const [cameraOn, setCameraOn] = useState(false);
+  // Camera consent gate: 'consent' -> (accept) probe -> 'ready' | 'failed';
+  // decline -> 'exit' confirmation. Nothing camera-related runs before consent.
+  const [consentStage, setConsentStage] = useState<'consent' | 'probing' | 'ready' | 'failed' | 'exit' | 'done'>(() =>
+    localStorage.getItem('mediagesturemate.cameraConsent.v1') === 'accepted' ? 'done' : 'consent');
+  const cameraProbeRef = useRef<Promise<boolean> | null>(null);
   const [cameraError, setCameraError] = useState('');
   const [tracking, setTracking] = useState(false);
   const [confidence, setConfidence] = useState(0);
@@ -400,6 +405,51 @@ export default function App() {
     rafRef.current = requestAnimationFrame(loop);
   }
 
+  // Singleton permission probe: one shared in-flight instance, so re-renders
+  // or double effects can never stack two Windows prompts. Only ever called
+  // after explicit consent. Releases its stream immediately; tracking still
+  // waits for the Start camera button.
+  function probeCameraPermission(): Promise<boolean> {
+    if (!cameraProbeRef.current) {
+      cameraProbeRef.current = (async () => {
+        try {
+          const probe = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+          probe.getTracks().forEach(track => track.stop());
+          return true;
+        } catch {
+          return false;
+        }
+      })();
+    }
+    return cameraProbeRef.current;
+  }
+
+  async function acceptCameraConsent() {
+    localStorage.setItem('mediagesturemate.cameraConsent.v1', 'accepted');
+    setConsentStage('probing');
+    const authorized = await probeCameraPermission();
+    setConsentStage(authorized ? 'ready' : 'failed');
+  }
+
+  function declineCameraConsent() {
+    setConsentStage('exit');
+  }
+
+  async function openCameraSettings() {
+    try {
+      await invoke('open_windows_camera_settings');
+    } catch (error) {
+      setCameraError(String(error));
+    }
+  }
+
+  async function retryCameraAuthorization() {
+    cameraProbeRef.current = null;
+    setConsentStage('probing');
+    const authorized = await probeCameraPermission();
+    setConsentStage(authorized ? 'ready' : 'failed');
+  }
+
   async function startCamera() {
     setCameraError('');
     try {
@@ -438,6 +488,49 @@ export default function App() {
   }, []);
 
   return <div className="app-shell">
+    {consentStage !== 'done' && <div className="message-box-backdrop" role="dialog" aria-modal="true">
+      <div className="message-box">
+        {consentStage === 'consent' && <>
+          <h3>MediaGestureMate — Camera Authorization</h3>
+          <p>MediaGestureMate requires camera access to enable hand-gesture recognition.</p>
+          <p>Your camera will not begin gesture tracking until you explicitly select <b>Start camera</b>.</p>
+          <p>Would you like to grant permission to use your camera?</p>
+          <div className="message-box-actions">
+            <button className="primary-button" onClick={acceptCameraConsent}>Yes — Continue</button>
+            <button className="secondary-button" onClick={declineCameraConsent}>No — Decline</button>
+          </div>
+        </>}
+        {consentStage === 'probing' && <>
+          <h3>MediaGestureMate — Camera Authorization</h3>
+          <p>Requesting Windows camera authorization…</p>
+        </>}
+        {consentStage === 'ready' && <>
+          <h3>MediaGestureMate — Camera Ready</h3>
+          <p><b>Authorized.</b> Camera access has been successfully authorized and verified.</p>
+          <p>Your camera is available and ready for hand-gesture recognition. Tracking will remain inactive until you select <b>Start camera</b>.</p>
+          <div className="message-box-actions">
+            <button className="primary-button" onClick={() => setConsentStage('done')}>OK — Continue</button>
+          </div>
+        </>}
+        {consentStage === 'failed' && <>
+          <h3>MediaGestureMate — Camera Authorization</h3>
+          <p>Windows did not authorize camera access. In Windows Camera privacy settings, enable <b>Camera access for this device</b> and <b>Allow desktop apps to access your camera</b>, then retry.</p>
+          <div className="message-box-actions">
+            <button className="primary-button" onClick={openCameraSettings}>Open Windows Camera Settings</button>
+            <button className="secondary-button" onClick={retryCameraAuthorization}>Retry authorization</button>
+            <button className="secondary-button" onClick={() => setConsentStage('done')}>Continue without camera</button>
+          </div>
+        </>}
+        {consentStage === 'exit' && <>
+          <h3>MediaGestureMate — Camera Authorization</h3>
+          <p>Camera authorization is required for MediaGestureMate's gesture functionality. Would you like to exit the software?</p>
+          <div className="message-box-actions">
+            <button className="primary-button" onClick={() => { void invoke('exit_app').catch(() => window.close()); }}>Yes — Exit</button>
+            <button className="secondary-button" onClick={() => setConsentStage('done')}>No — Stay</button>
+          </div>
+        </>}
+      </div>
+    </div>}
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark"><Hand size={23}/></div><div><b>MediaGestureMate</b><small>HANDS-FREE CONTROL</small></div></div>
       <div className="nav-label">WORKSPACE</div>
