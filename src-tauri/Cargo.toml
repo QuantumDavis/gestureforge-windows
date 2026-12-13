@@ -1,12 +1,12 @@
 [package]
-name = "gestureforge"
+name = "mediagesturemate"
 version = "0.3.0"
 description = "Local-first hand gesture accessibility studio"
-authors = ["GestureForge"]
+authors = ["MediaGestureMate"]
 edition = "2021"
 
 [lib]
-name = "gestureforge_lib"
+name = "mediagesturemate_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
