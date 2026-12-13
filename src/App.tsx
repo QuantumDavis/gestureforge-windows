@@ -450,21 +450,71 @@ export default function App() {
     setConsentStage(authorized ? 'ready' : 'failed');
   }
 
+  // Genuinely retrieve the camera-media input source(s): enumerate devices,
+  // then acquire a real stream with constraint fallbacks so a camera that
+  // rejects facingMode/resolution still opens. Camera first, model second —
+  // a model-download failure must never masquerade as a camera failure.
+  async function acquireCameraStream(): Promise<MediaStream> {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Camera API unavailable in this WebView (navigator.mediaDevices missing).');
+    }
+    const sources = (await navigator.mediaDevices.enumerateDevices().catch(() => [] as MediaDeviceInfo[]))
+      .filter(device => device.kind === 'videoinput');
+    const attempts: MediaStreamConstraints[] = [
+      ...sources.filter(d => d.deviceId).map(d => ({ video: { deviceId: { exact: d.deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false })),
+      { video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+      { video: true, audio: false },
+    ];
+    let lastError: unknown = null;
+    for (const constraints of attempts) {
+      try {
+        return await navigator.mediaDevices.getUserMedia(constraints);
+      } catch (error) {
+        lastError = error;
+        // Permission denial will not change across attempts; stop early.
+        if (error instanceof DOMException && (error.name === 'NotAllowedError' || error.name === 'SecurityError')) break;
+      }
+    }
+    const detail = lastError instanceof DOMException ? `${lastError.name}: ${lastError.message}` : String(lastError);
+    const hint = lastError instanceof DOMException && lastError.name === 'NotAllowedError'
+      ? ' Windows/WebView2 denied access — enable "Allow desktop apps to access your camera" in Windows Camera privacy settings.'
+      : lastError instanceof DOMException && lastError.name === 'NotFoundError'
+        ? ' No camera-media input source was found on this device.'
+        : lastError instanceof DOMException && lastError.name === 'NotReadableError'
+          ? ' The camera is held by another application; close it and retry.'
+          : '';
+    throw new Error(`Unable to start camera (${detail}).${hint}`);
+  }
+
   async function startCamera() {
     setCameraError('');
+    let stream: MediaStream;
+    try {
+      stream = await acquireCameraStream();
+    } catch (error) {
+      setCameraError(error instanceof Error ? error.message : 'Unable to start camera.');
+      return;
+    }
+    streamRef.current = stream;
+    const video = videoRef.current!;
+    video.srcObject = stream;
+    try {
+      await video.play();
+    } catch (error) {
+      setCameraError(`Camera stream acquired but preview failed: ${error instanceof Error ? error.message : String(error)}`);
+      stopCamera();
+      return;
+    }
+    setCameraOn(true);
+    const track = stream.getVideoTracks()[0];
+    if (track?.label) setDesktopMessage(`Camera source: ${track.label}`);
     try {
       await loadModel();
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
-      streamRef.current = stream;
-      const video = videoRef.current!;
-      video.srcObject = stream;
-      await video.play();
-      setCameraOn(true);
-      rafRef.current = requestAnimationFrame(loop);
     } catch (error) {
-      setCameraError(error instanceof Error ? error.message : 'Unable to start camera or hand tracking.');
-      stopCamera();
+      setCameraError(`Camera is running, but hand tracking failed to load: ${error instanceof Error ? error.message : String(error)}`);
+      return;
     }
+    rafRef.current = requestAnimationFrame(loop);
   }
 
   function stopCamera() {
