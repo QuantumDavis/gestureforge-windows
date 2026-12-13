@@ -451,14 +451,33 @@ export default function App() {
         handConfirmRef.current[side] = 0;
       }
       const confirmed = (handConfirmRef.current[side] ?? 0) >= 10;
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = confirmed ? '#4bd6b0' : '#e6b56d';
+      // Calibration step: graphical bones/joints superimposed on the
+      // camera-media retrieval — assigned combination bright with joint
+      // numbers, unassigned structure faint.
+      const calibrating = calibrationActiveRef.current;
+      const assigned = new Set(calibrationJointsRef.current);
       for (const [a,b] of links) {
+        const boneAssigned = assigned.has(a) && assigned.has(b);
+        ctx.lineWidth = calibrating && boneAssigned ? 5 : 3;
+        ctx.strokeStyle = calibrating
+          ? (boneAssigned ? '#4bd6b0' : 'rgba(113,129,142,0.35)')
+          : (confirmed ? '#4bd6b0' : '#e6b56d');
         ctx.beginPath(); ctx.moveTo(h[a].x * canvas.width, h[a].y * canvas.height);
         ctx.lineTo(h[b].x * canvas.width, h[b].y * canvas.height); ctx.stroke();
       }
-      ctx.fillStyle = '#ffffff';
-      for (const p of h) { ctx.beginPath(); ctx.arc(p.x * canvas.width, p.y * canvas.height, 4, 0, Math.PI * 2); ctx.fill(); }
+      h.forEach((p, joint) => {
+        const jointAssigned = assigned.has(joint);
+        ctx.fillStyle = calibrating && !jointAssigned ? 'rgba(113,129,142,0.4)' : '#ffffff';
+        ctx.beginPath(); ctx.arc(p.x * canvas.width, p.y * canvas.height, calibrating && jointAssigned ? 6 : 4, 0, Math.PI * 2); ctx.fill();
+        if (calibrating && jointAssigned) {
+          ctx.save();
+          ctx.translate(canvas.width, 0); ctx.scale(-1, 1);
+          ctx.font = "600 11px 'Segoe UI'";
+          ctx.fillStyle = '#4bd6b0';
+          ctx.fillText(String(joint), canvas.width - p.x * canvas.width + 8, p.y * canvas.height - 6);
+          ctx.restore();
+        }
+      });
       // Label (canvas is mirrored for display; flip text back so it reads correctly)
       ctx.save();
       ctx.translate(canvas.width, 0); ctx.scale(-1, 1);
