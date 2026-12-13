@@ -15,7 +15,7 @@ struct ControlState {
 fn require_armed(state: &State<'_, ControlState>) -> Result<(), String> {
     let guard = state.guard.lock().map_err(|_| "Desktop-control safety lock is unavailable.".to_string())?;
     if !guard.armed {
-        return Err("Desktop control is disarmed. Arm it in GestureForge first.".to_string());
+        return Err("Desktop control is disarmed. Arm it in MediaGestureMate first.".to_string());
     }
     Ok(())
 }
@@ -30,7 +30,7 @@ struct MouseOverrideStatus {
 #[tauri::command]
 fn app_info() -> serde_json::Value {
     serde_json::json!({
-        "name": "GestureForge",
+        "name": "MediaGestureMate",
         "version": env!("CARGO_PKG_VERSION"),
         "platform_target": "Windows 10 64-bit",
         "desktop_control_available": cfg!(target_os = "windows"),
@@ -89,7 +89,7 @@ fn require_gesture_allowed(state: &State<'_, ControlState>) -> Result<(), String
     require_armed(state)?;
     #[cfg(target_os = "windows")]
     if windows_input::physical_mouse_override_enabled() && windows_input::physical_mouse_override_active() {
-        return Err("Physical mouse override is active. Gesture actions are paused; resume hand control in GestureForge.".to_string());
+        return Err("Physical mouse override is active. Gesture actions are paused; resume hand control in MediaGestureMate.".to_string());
     }
     Ok(())
 }
@@ -115,7 +115,7 @@ fn disarm_desktop_control(state: State<'_, ControlState>) -> Result<String, Stri
 fn emergency_stop(state: State<'_, ControlState>) -> Result<String, String> {
     let mut guard = state.guard.lock().map_err(|_| "Desktop-control safety lock is unavailable.".to_string())?;
     guard.armed = false;
-    Ok("Emergency stop engaged. All GestureForge desktop actions are disarmed.".to_string())
+    Ok("Emergency stop engaged. All MediaGestureMate desktop actions are disarmed.".to_string())
 }
 
 #[tauri::command]
@@ -278,7 +278,7 @@ mod windows_input {
     }
 
     unsafe extern "system" fn low_level_mouse_proc(code: i32, w_param: usize, l_param: isize) -> isize {
-        // HC_ACTION = 0. LLMHF_INJECTED = 0x1; ignore GestureForge's own SendInput events.
+        // HC_ACTION = 0. LLMHF_INJECTED = 0x1; ignore MediaGestureMate's own SendInput events.
         if code >= 0 && PHYSICAL_OVERRIDE_ENABLED.load(Ordering::Relaxed) {
             let details = &*(l_param as *const NativeMouseHookStruct);
             if details.flags & 0x0000_0001 == 0 {
@@ -291,7 +291,7 @@ mod windows_input {
     fn ensure_mouse_hook() -> Result<(), String> {
         match MOUSE_HOOK_STATUS.load(Ordering::Acquire) {
             2 => return Ok(()),
-            3 => return Err("Windows did not allow GestureForge to monitor physical mouse activity. Check desktop security policy.".to_string()),
+            3 => return Err("Windows did not allow MediaGestureMate to monitor physical mouse activity. Check desktop security policy.".to_string()),
             _ => {}
         }
         for _ in 0..30 {
@@ -300,7 +300,7 @@ mod windows_input {
         }
         if MOUSE_HOOK_STATUS.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire).is_ok() {
             let (ready_tx, ready_rx) = sync_channel::<Result<(), String>>(1);
-            thread::Builder::new().name("GestureForgeMouseOverride".to_string()).spawn(move || unsafe {
+            thread::Builder::new().name("MediaGestureMateMouseOverride".to_string()).spawn(move || unsafe {
                 let mut message: NativeMsg = std::mem::zeroed();
                 // Force creation of this worker thread's message queue before installing the hook.
                 PeekMessageW(&mut message, null_mut(), 0, 0, 0); // PM_NOREMOVE
@@ -331,7 +331,7 @@ mod windows_input {
         for _ in 0..30 {
             match MOUSE_HOOK_STATUS.load(Ordering::Acquire) {
                 2 => return Ok(()),
-                3 => return Err("Windows did not allow GestureForge to monitor physical mouse activity.".to_string()),
+                3 => return Err("Windows did not allow MediaGestureMate to monitor physical mouse activity.".to_string()),
                 _ => thread::sleep(Duration::from_millis(50)),
             }
         }
@@ -445,7 +445,7 @@ mod windows_input {
             "play_pause" => vec![key(VK_MEDIA_PLAY_PAUSE, false), key(VK_MEDIA_PLAY_PAUSE, true)],
             "next_track" => vec![key(VK_MEDIA_NEXT_TRACK, false), key(VK_MEDIA_NEXT_TRACK, true)],
             "previous_track" => vec![key(VK_MEDIA_PREV_TRACK, false), key(VK_MEDIA_PREV_TRACK, true)],
-            _ => return Err("Shortcut not in GestureForge's permitted action list.".to_string()),
+            _ => return Err("Shortcut not in MediaGestureMate's permitted action list.".to_string()),
         };
         send(&events)
     }
@@ -490,5 +490,5 @@ pub fn run() {
             gesture_type_text
         ])
         .run(tauri::generate_context!())
-        .expect("error while running GestureForge");
+        .expect("error while running MediaGestureMate");
 }
