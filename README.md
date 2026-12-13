@@ -1,6 +1,6 @@
-# GestureForge — Windows 10
+# MediaGestureMate — Windows 10
 
-GestureForge is a local-first hand-gesture accessibility desktop app reconstruction. The project targets Windows 10 64-bit and is built with Tauri 2, Rust, React, TypeScript, Vite, and MediaPipe Tasks Vision.
+MediaGestureMate is a local-first hand-gesture accessibility desktop app reconstruction. The project targets Windows 10 64-bit and is built with Tauri 2, Rust, React, TypeScript, Vite, and MediaPipe Tasks Vision.
 
 ## Current version: 0.3.0
 
@@ -17,7 +17,7 @@ The source now includes:
 
 ## Build without using a local terminal
 
-The project includes `.github/workflows/windows-installer.yml`. Once the source is in a GitHub repository, open its **Actions** tab and run **Build Windows installer**. The hosted `windows-2022` runner installs dependencies, builds the Tauri NSIS installer, and uploads an artifact named `GestureForge-Windows-Installer`. This path does not require PowerShell or a local command terminal.
+The project includes `.github/workflows/windows-installer.yml`. Once the source is in a GitHub repository, open its **Actions** tab and run **Build Windows installer**. The hosted `windows-2022` runner installs dependencies, builds the Tauri NSIS installer, and uploads an artifact named `MediaGestureMate-Windows-Installer`. This path does not require PowerShell or a local command terminal.
 
 The workflow has not yet been run. A GitHub repository and a successful Actions run are required before a real `.exe` installer can be downloaded.
 
