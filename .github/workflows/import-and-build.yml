@@ -1,4 +1,4 @@
-name: Import GestureForge source and build installer
+name: Import MediaGestureMate source and build installer
 
 on:
   workflow_dispatch:
@@ -16,10 +16,10 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Extract uploaded GestureForge source
+      - name: Extract uploaded MediaGestureMate source
         shell: pwsh
         run: |
-          $archive = "GestureForge-Windows10-v0.3.0-Source.zip"
+          $archive = "MediaGestureMate-Windows10-v0.3.0-Source.zip"
           if (-not (Test-Path $archive)) {
             if (Test-Path "package.json") {
               Write-Host "Source already imported; skipping extraction."
@@ -27,11 +27,11 @@ jobs:
             }
             throw "Could not find $archive in the repository root."
           }
-          $temporary = Join-Path $env:RUNNER_TEMP "gestureforge-import"
+          $temporary = Join-Path $env:RUNNER_TEMP "mediagesturemate-import"
           Expand-Archive -Path $archive -DestinationPath $temporary -Force
-          $project = Join-Path $temporary "gestureforge-win10"
+          $project = Join-Path $temporary "mediagesturemate-win10"
           if (-not (Test-Path (Join-Path $project "package.json"))) {
-            throw "The ZIP did not contain gestureforge-win10/package.json."
+            throw "The ZIP did not contain mediagesturemate-win10/package.json."
           }
           Get-ChildItem -LiteralPath $project -Force | Copy-Item -Destination $PWD -Recurse -Force
           Remove-Item -LiteralPath $archive -Force
@@ -44,7 +44,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add -A
           if (-not (git diff --cached --quiet)) {
-            git commit -m "Import GestureForge v0.3.0 Windows source"
+            git commit -m "Import MediaGestureMate v0.3.0 Windows source"
             git push
           }
 
@@ -85,7 +85,7 @@ jobs:
           }
           Get-ChildItem src-tauri/icons
 
-      - name: Test GestureForge engine
+      - name: Test MediaGestureMate engine
         run: npm run test:engine
 
       - name: Build Windows installer
@@ -94,7 +94,7 @@ jobs:
       - name: Upload Windows installer
         uses: actions/upload-artifact@v4
         with:
-          name: GestureForge-Windows-Installer
+          name: MediaGestureMate-Windows-Installer
           path: src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
           retention-days: 30
@@ -103,5 +103,5 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v0.3.0
-          name: GestureForge v0.3.0 for Windows 10
+          name: MediaGestureMate v0.3.0 for Windows 10
           files: src-tauri/target/release/bundle/nsis/*.exe
