@@ -467,11 +467,47 @@ mod windows_input {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+
+#[tauri::command]
+fn open_windows_camera_settings() -> Result<(), String> {
+    // Windows-level authorization lives in Windows privacy settings; a desktop
+    // app cannot grant itself camera access. Open the documented Settings URI
+    // so the user can enable "Allow desktop apps to access your camera".
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows_sys::Win32::UI::Shell::ShellExecuteW;
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        let verb: Vec<u16> = "open\0".encode_utf16().collect();
+        let target: Vec<u16> = "ms-settings:privacy-webcam\0".encode_utf16().collect();
+        let result = ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            target.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        );
+        if (result as isize) <= 32 {
+            return Err("Windows could not open Camera privacy settings.".to_string());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    Err("Windows Camera privacy settings are only available on Windows.".to_string())
+}
+
+#[tauri::command]
+fn exit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
 pub fn run() {
     tauri::Builder::default()
         .manage(ControlState::default())
         .invoke_handler(tauri::generate_handler![
             app_info,
+            open_windows_camera_settings,
+            exit_app,
             set_physical_mouse_override,
             physical_mouse_override_status,
             resume_gesture_control,
