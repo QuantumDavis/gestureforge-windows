@@ -64,6 +64,7 @@ export default function App() {
   const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
   const [desktopArmed, setDesktopArmed] = useState(false);
   const [pointerFollow, setPointerFollow] = useState(false);
+  const [pointerStatus, setPointerStatus] = useState('Hand cursor off.');
   const [pinchClickEnabled, setPinchClickEnabled] = useState(false);
   const [desktopMessage, setDesktopMessage] = useState('Desktop control is disarmed.');
   const [textToType, setTextToType] = useState('MediaGestureMate test');
@@ -403,6 +404,15 @@ export default function App() {
       firedGestureRef.current = null;
     }
 
+    if (pointerFollowRef.current && now - lastPointerUpdate.current >= 300) {
+      setPointerStatus(!desktopArmedRef.current
+        ? 'Hand cursor enabled but desktop control is not armed — arm it to move the Windows pointer.'
+        : mouseOverrideActiveRef.current
+          ? 'Hand cursor paused by physical-mouse takeover. Resume hand control to continue.'
+          : handScore < 0.78
+            ? `Hand cursor waiting: confidence ${Math.round(handScore * 100)}% (needs 78%). Hold your palm toward the camera.`
+            : 'Hand cursor active — moving the Windows pointer with your palm.');
+    }
     if (desktopArmedRef.current && !mouseOverrideActiveRef.current && handScore >= 0.78) {
       if (pointerFollowRef.current && !mouseOverrideActiveRef.current && now - lastPointerUpdate.current >= 45 && !pointerBusy.current) {
         // The preview is mirrored, so invert X to match the user's visible hand movement.
@@ -411,7 +421,7 @@ export default function App() {
         const y = Math.max(0, Math.min(1, (palm.y - 0.12) / 0.76));
         lastPointerUpdate.current = now;
         pointerBusy.current = true;
-        invoke('gesture_move_pointer', { x, y }).catch(error => setDesktopMessage(String(error))).finally(() => { pointerBusy.current = false; });
+        invoke('gesture_move_pointer', { x, y }).catch(error => { setPointerStatus(`Hand cursor blocked: ${String(error)}`); setDesktopMessage(String(error)); }).finally(() => { pointerBusy.current = false; });
       }
       if (pinchClickEnabledRef.current && !mouseOverrideActiveRef.current) {
         const pinchDistance = Math.hypot(hand[4].x - hand[8].x, hand[4].y - hand[8].y);
@@ -792,7 +802,8 @@ export default function App() {
           <div className="control-card">
             <div className="control-card-title"><MousePointer2 size={17}/><b>Hand cursor</b></div>
             <p>Move your palm through the camera preview to move the Windows pointer. Requires a detected hand and 78% handedness confidence.</p>
-            <button className="secondary-button" disabled={!desktopArmed || !cameraOn} onClick={() => setPointerFollow(v => !v)}>{pointerFollow ? 'Pause hand cursor' : 'Enable hand cursor'}</button>
+            <button className="secondary-button" disabled={!cameraOn} onClick={() => { setPointerFollow(v => !v); setPointerStatus(pointerFollow ? 'Hand cursor off.' : desktopArmed ? 'Hand cursor enabled — hold your palm toward the camera.' : 'Hand cursor enabled but desktop control is not armed — arm it to move the Windows pointer.'); }}>{pointerFollow ? 'Pause hand cursor' : 'Enable hand cursor'}</button>
+            <div className="mini-status">{pointerStatus}</div>
             <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_click', {button:'left', double:false})}>Test left click</button>
             <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_click', {button:'right', double:false})}>Test right click</button>
             <button className="secondary-button" disabled={!desktopArmed} onClick={() => runDesktopAction('desktop_scroll', {steps:-2})}>Scroll up</button>
