@@ -1,11 +1,11 @@
-# GestureForge v0.3.0 — Windows 10 Test Checklist
+# MediaGestureMate v0.3.0 — Windows 10 Test Checklist
 
 **Do not begin action testing until the app is built and installed on Windows.** Start with a harmless window and unsaved/test content. Keep the physical mouse connected and available.
 
 ## Install and launch
-- [ ] Download the `GestureForge-Windows-Installer` artifact from a successful GitHub Actions run.
+- [ ] Download the `MediaGestureMate-Windows-Installer` artifact from a successful GitHub Actions run.
 - [ ] Extract the artifact and run the `.exe` installer.
-- [ ] Launch GestureForge; record any Windows SmartScreen or camera permission prompts.
+- [ ] Launch MediaGestureMate; record any Windows SmartScreen or camera permission prompts.
 - [ ] Record Windows 10 version/build and webcam model.
 
 ## Camera and recognition (desktop control disarmed)
@@ -26,7 +26,7 @@
 - [ ] Calibrate a gesture with a short action sequence and confirm it executes automatically after the hold threshold, once per cooldown.
 
 ## Physical mouse takeover / break object
-- [ ] With hand control active, physically move the mouse; confirm GestureForge pointer/gesture input pauses.
+- [ ] With hand control active, physically move the mouse; confirm MediaGestureMate pointer/gesture input pauses.
 - [ ] Physically click; confirm the physical mouse remains usable.
 - [ ] Confirm the break status changes to **MANUAL OVERRIDE ACTIVE**.
 - [ ] Confirm gesture actions do not resume by themselves.
