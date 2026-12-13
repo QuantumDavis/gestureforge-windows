@@ -52,6 +52,10 @@ export default function App() {
   // Hands' confirmed utilization inside the operating window: each hand is
   // confirmed only after sustained detection at/above the confidence gate.
   const [confirmedHands, setConfirmedHands] = useState<{ side: string; score: number }[]>([]);
+  // Projected interface: hand position inside the operable gesture range
+  // (inset 10% each side), as 0-1 coordinates for cursor/text placement.
+  const [projectedCursor, setProjectedCursor] = useState<{ x: number; y: number } | null>(null);
+  const lastCursorUpdate = useRef(0);
   const handConfirmRef = useRef<Record<string, number>>({});
   const [confidence, setConfidence] = useState(0);
   const [landmarkCount, setLandmarkCount] = useState(0);
@@ -306,11 +310,18 @@ export default function App() {
       pinchStartedAt.current = null; pinchFired.current = false;
       if (now - lastMetricsUpdate.current >= 150) {
         lastMetricsUpdate.current = now;
-        setTracking(false); setConfidence(0); setLandmarkCount(0); setConfirmedHands([]); handConfirmRef.current = {};
+        setTracking(false); setConfidence(0); setLandmarkCount(0); setConfirmedHands([]); handConfirmRef.current = {}; setProjectedCursor(null);
       }
       return;
     }
     const handScore = results.handedness?.[0]?.[0]?.score ?? 0;
+    if (now - lastCursorUpdate.current >= 50) {
+      lastCursorUpdate.current = now;
+      const tip = hand[8];
+      const rangeX = Math.min(1, Math.max(0, ((1 - tip.x) - 0.1) / 0.8));
+      const rangeY = Math.min(1, Math.max(0, (tip.y - 0.1) / 0.8));
+      setProjectedCursor({ x: rangeX, y: rangeY });
+    }
     const descriptor = describeHand(hand as HandLandmark[]);
     const calibrationDescriptor = describeHand(hand as HandLandmark[], calibrationJointsRef.current);
 
@@ -680,6 +691,13 @@ export default function App() {
             <canvas ref={canvasRef} className="landmark-canvas" />
             {!cameraOn && <div className="preview-empty"><div className="camera-icon"><CameraOff size={27}/></div><b>Camera is paused</b><span>Start the camera to begin local hand tracking.</span></div>}
             {cameraOn && <div className="tracking-tag"><i/>{confirmedHands.length > 0 ? `HANDS CONFIRMED: ${confirmedHands.map(h => `${h.side} ${h.score}%`).join(' · ')}` : tracking ? 'HAND DETECTED — CONFIRMING…' : 'SEARCHING FOR HAND'}</div>}
+            {cameraOn && <div className="projection-layer" aria-hidden="true">
+              <div className="operable-range" />
+              {projectedCursor && <>
+                <div className="projected-cursor" style={{ left: `${10 + projectedCursor.x * 80}%`, top: `${10 + projectedCursor.y * 80}%` }} />
+                <div className="projected-label" style={{ left: `${10 + projectedCursor.x * 80}%`, top: `${10 + projectedCursor.y * 80}%` }}>{gestureMatchName} · {gestureMatchScore}%</div>
+              </>}
+            </div>}
           </div>
           <div className="camera-actions"><button className="primary-button" onClick={cameraOn ? stopCamera : startCamera} disabled={modelLoading}>{cameraOn ? <><CameraOff size={16}/> Stop camera</> : <><Camera size={16}/> {modelLoading ? 'Loading tracker…' : 'Start camera'}</>}</button><button className="stop-button" onClick={stopCamera}><CircleStop size={16}/> Privacy pause</button></div>
           {cameraError && <p className="error-message">{cameraError}</p>}
